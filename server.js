@@ -1,11 +1,13 @@
-// 파티챗 서버: 같은 방 비밀번호로 모인 사람들(과 AI 동료)이 함께 롤플레이를 진행한다.
+// 파티챗 서버: 같은 방 코드로 모인 사람들이 각자 나라를 세우고, AI 국가들과 함께 세계사를 써 나간다.
 import http from "node:http";
 import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
+import compression from "compression";
 import { WebSocketServer } from "ws";
 import Anthropic from "@anthropic-ai/sdk";
+import { buildWorld } from "./world/build.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -17,6 +19,16 @@ if (!MOCK_AI && !process.env.ANTHROPIC_API_KEY) {
 }
 const anthropic = MOCK_AI ? null : new Anthropic();
 
+// ---------------------------------------------------------------- 세계 지도
+
+const WORLD = buildWorld();
+const WORLD_JSON = JSON.stringify(WORLD);
+const WORLD_ETAG = '"' + crypto.createHash("sha1").update(WORLD_JSON).digest("hex").slice(0, 16) + '"';
+const TERR = new Map(WORLD.territories.map((t) => [t.id, { name: t.name, area: t.area }]));
+const TERR_LIST_TEXT = WORLD.territories.map((t) => `${t.id} ${t.name}`).join(" | ");
+const terrName = (id) => TERR.get(id)?.name || id;
+console.log(`세계 지도: 영토 ${TERR.size}곳`);
+
 // ---------------------------------------------------------------- 설정값
 
 const MODELS = {
@@ -26,63 +38,113 @@ const MODELS = {
   "claude-fable-5-2": { label: "Fable 5.2 · 최고 성능, 비싸요", fallback: true },
 };
 const LENGTHS = {
-  short: { label: "짧게 · 약 400자", chars: 400 },
-  normal: { label: "보통 · 약 900자", chars: 900 },
+  short: { label: "짧게 · 약 500자", chars: 500 },
+  normal: { label: "보통 · 약 1000자", chars: 1000 },
   long: { label: "길게 · 약 1800자", chars: 1800 },
   xlong: { label: "아주 길게 · 약 3000자", chars: 3000 },
 };
 const EFFORTS = { low: "가볍게", medium: "보통", high: "깊게" };
+const ERAS = {
+  ancient: { label: "고대", pop: 30000 },
+  medieval: { label: "중세", pop: 80000 },
+  early: { label: "근세", pop: 300000 },
+  modern: { label: "근대", pop: 1500000 },
+  contemporary: { label: "현대", pop: 5000000 },
+  fantasy: { label: "판타지", pop: 100000 },
+};
+const UNITS = { month: { label: "1개월", months: 1 }, quarter: { label: "1분기", months: 3 }, year: { label: "1년", months: 12 } };
+const STAT_KEYS = ["defense", "economy", "technology", "education", "diplomacy", "internal"];
+const STAT_KO = { defense: "국방", economy: "경제", technology: "기술", education: "교육", diplomacy: "외교", internal: "내치" };
+const NUM_KO = { population: "인구", treasury: "국고", military: "전력", influence: "영향력" };
+const RELATIONS = { war: "전쟁", alliance: "동맹", peace: "평화 조약", neutral: "중립" };
 
-const LIMITS = {
-  name: 20,
-  persona: 600,
-  action: 2000,
-  title: 40,
-  systemPrompt: 30000,
-  opening: 12000,
-  memo: 8000,
-  ooc: 500,
-  roomPassword: 64,
-  companions: 3,
+// 건국 성향 → 시작 능력치
+const FOCUS = {
+  balanced: { label: "균형", stats: [50, 50, 50, 50, 50, 50], military: 60, treasury: 1000, influence: 10 },
+  military: { label: "군사", stats: [85, 45, 45, 35, 30, 45], military: 110, treasury: 800, influence: 10 },
+  commerce: { label: "상업", stats: [40, 85, 50, 45, 50, 45], military: 45, treasury: 1800, influence: 12 },
+  scholar: { label: "학술", stats: [40, 45, 85, 80, 40, 45], military: 45, treasury: 1000, influence: 10 },
+  diplomacy: { label: "외교", stats: [40, 50, 45, 50, 85, 50], military: 45, treasury: 1100, influence: 25 },
+  internal: { label: "내정", stats: [45, 55, 45, 55, 40, 85], military: 50, treasury: 1100, influence: 10 },
 };
 
-const DEFAULT_SETTINGS = {
-  title: "이름 없는 모험",
-  systemPrompt: "",
-  opening: "",
-  memo: "",
-  model: "claude-opus-5-5",
-  length: "normal",
-  effort: "low",
-  mode: "all", // all: 전원 제출 시 자동 진행, host: 방장이 진행
-  maxPlayers: 5, // 사람 최대 인원
-  historyTurns: 0, // 0 = 전체 기억
-  companions: [], // AI 동료 [{ id, name, persona }]
-};
+const NATION_COLORS = ["#4f7cc9", "#c9644f", "#4fa37a", "#c9a24f", "#8a6fc9", "#c95f8f", "#4fa3b8", "#8c9a4a", "#b8784f", "#6f7fa3", "#a35f5f", "#5f8f6f"];
 
-const COMPANION_TEMPLATES = [
-  { name: "세라", persona: "말수가 적은 궁수. 관찰력이 좋아 위험을 먼저 알아채고, 필요한 말만 짧게 한다." },
-  { name: "도윤", persona: "넉살 좋은 방패병. 분위기를 풀어 주는 농담을 잘하고, 동료가 위험하면 먼저 앞에 선다." },
-  { name: "미오", persona: "호기심 많은 견습 연금술사. 엉뚱한 아이디어를 잘 내고 처음 보는 물건은 꼭 만져 본다." },
+const AI_TEMPLATES = [
+  { name: "북방 칸국", ruler: "테무르 칸", race: "인간", government: "부족 연맹", focus: "military", persona: "초원의 기마 민족. 확장 욕심이 크고 약한 이웃을 먼저 노린다. 말보다 행동이 빠르다." },
+  { name: "벨라 해양 공화국", ruler: "총독 마르코 벨라", race: "인간", government: "상인 공화정", focus: "commerce", persona: "바다 무역으로 부를 쌓은 상업국. 전쟁보다 거래와 동맹을 좋아하고, 이익이 되면 누구와도 손잡는다." },
+  { name: "성도 아르텐", ruler: "대사제 세레나", race: "인간", government: "신정", focus: "scholar", persona: "신앙과 학문을 함께 중시한다. 외교적으로 신중하지만 이단과 침략자에게는 단호하다." },
+  { name: "철의 연방", ruler: "원수 그라츠", race: "드워프", government: "군사 정권", focus: "military", persona: "광산과 제철로 일어선 연방. 군비 증강에 집착하고 국경 분쟁을 두려워하지 않는다." },
+  { name: "남해 왕국", ruler: "여왕 아밀라", race: "인간", government: "왕정", focus: "diplomacy", persona: "온화한 여왕이 다스리는 섬나라. 혼인 동맹과 중재로 세력을 넓힌다." },
+  { name: "숲의 원로회", ruler: "장로 엘딘", race: "엘프", government: "원로회", focus: "internal", persona: "오래 사는 숲의 종족. 느리지만 한번 정한 일은 끝까지 하며, 숲을 해치는 자를 용서하지 않는다." },
 ];
 
 // 방을 만들 때 고르는 파티 유형
 const PRESETS = {
-  solo: { maxPlayers: 1, companions: 2, title: "혼자 떠나는 모험" },
-  duo: { maxPlayers: 2, companions: 2, title: "둘이 떠나는 모험" },
-  party: { maxPlayers: 5, companions: 0, title: "함께 떠나는 모험" },
+  solo: { maxPlayers: 1, ai: 2, title: "나의 제국" },
+  duo: { maxPlayers: 2, ai: 2, title: "두 나라 이야기" },
+  party: { maxPlayers: 8, ai: 0, title: "열국지" },
+};
+
+const LIMITS = {
+  name: 20, nation: 24, field: 30, persona: 600, action: 2000, title: 40,
+  systemPrompt: 30000, opening: 12000, memo: 8000, ooc: 500, roomPassword: 64, aiNations: 6, players: 8,
+};
+
+const DEFAULT_SETTINGS = {
+  title: "이름 없는 세계",
+  systemPrompt: "",
+  opening: "",
+  memo: "",
+  era: "medieval",
+  startYear: 1000,
+  unit: "year",
+  model: "claude-opus-5-5",
+  length: "normal",
+  effort: "low",
+  mode: "all", // all: 전원 제출 시 자동 진행, host: 방장이 진행
+  maxPlayers: 8,
+  historyTurns: 0,
+  aiNations: [], // [{ id, name, ruler, race, government, persona, focus, color, start }]
 };
 
 const RECONNECT_GRACE_MS = 3 * 60 * 1000;
 const EMPTY_ROOM_TTL_MS = 6 * 60 * 60 * 1000;
 
-// ---------------------------------------------------------------- 상태
+// ---------------------------------------------------------------- 유틸
+
+const clip = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
+const oneLine = (v, n) => clip(v, n).replace(/[\r\n\t]+/g, " ").trim();
+const shortId = (p = "") => p + crypto.randomBytes(4).toString("hex");
+const clampInt = (v, lo, hi, d) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+};
+const fmt = (n) => Math.round(n).toLocaleString("ko-KR");
+const signed = (n) => (n > 0 ? "+" : n < 0 ? "−" : "±") + fmt(Math.abs(n));
+const deepCopy = (o) => JSON.parse(JSON.stringify(o));
+
+function safeEqual(a, b) {
+  const ha = crypto.createHash("sha256").update(String(a)).digest();
+  const hb = crypto.createHash("sha256").update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+function send(ws, msg) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+function broadcast(room, msg) {
+  const data = JSON.stringify(msg);
+  for (const m of room.members.values()) if (m.ws && m.ws.readyState === 1) m.ws.send(data);
+}
+
+// ---------------------------------------------------------------- 방과 세계 상태
 
 /** @type {Map<string, any>} */
 const rooms = new Map();
+const roomKeyOf = (password) => crypto.createHash("sha256").update("party-chat:" + password).digest("hex");
 
-function roomKeyOf(password) {
-  return crypto.createHash("sha256").update("party-chat:" + password).digest("hex");
+function emptyWorld() {
+  return { nations: {}, owner: {}, relations: {} };
 }
 
 function getOrCreateRoom(password) {
@@ -92,7 +154,8 @@ function getOrCreateRoom(password) {
     room = {
       key,
       hostId: null,
-      settings: { ...DEFAULT_SETTINGS, companions: [] },
+      settings: deepCopy(DEFAULT_SETTINGS),
+      world: emptyWorld(),
       members: new Map(),
       log: [],
       generating: null,
@@ -109,66 +172,138 @@ function getOrCreateRoom(password) {
 setInterval(() => {
   const now = Date.now();
   for (const [key, room] of rooms) {
-    if (room.members.size === 0 && room.emptySince && now - room.emptySince > EMPTY_ROOM_TTL_MS) {
-      rooms.delete(key);
-    }
+    if (room.members.size === 0 && room.emptySince && now - room.emptySince > EMPTY_ROOM_TTL_MS) rooms.delete(key);
   }
 }, 10 * 60 * 1000).unref();
 
-// ---------------------------------------------------------------- 유틸
+const turnCount = (room) => room.log.filter((e) => e.type === "turn").length;
+const connectedMembers = (room) => [...room.members.values()].filter((m) => m.connected);
+const nationsOf = (room) => Object.values(room.world.nations);
+const aliveNations = (room) => nationsOf(room).filter((n) => n.alive);
+const territoriesOf = (room, nid) => Object.keys(room.world.owner).filter((t) => room.world.owner[t] === nid);
+const relKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
-const clip = (v, n) => (typeof v === "string" ? v.slice(0, n) : "");
-const oneLine = (v, n) => clip(v, n).replace(/[\r\n\t]+/g, " ").trim();
-const shortId = () => crypto.randomBytes(5).toString("hex");
-
-function safeEqual(a, b) {
-  const ha = crypto.createHash("sha256").update(String(a)).digest();
-  const hb = crypto.createHash("sha256").update(String(b)).digest();
-  return crypto.timingSafeEqual(ha, hb);
+function dateLabel(settings, turnIndex) {
+  const months = turnIndex * UNITS[settings.unit].months;
+  const year = settings.startYear + Math.floor(months / 12);
+  const yearText = year <= 0 ? `기원전 ${1 - year}년` : `${year}년`;
+  return settings.unit === "year" ? yearText : `${yearText} ${(months % 12) + 1}월`;
 }
 
-function send(ws, msg) {
-  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+function memberOfNation(room, nid) {
+  return [...room.members.values()].find((m) => m.nationId === nid);
 }
 
-function broadcast(room, msg) {
-  const data = JSON.stringify(msg);
-  for (const m of room.members.values()) {
-    if (m.ws && m.ws.readyState === 1) m.ws.send(data);
+function makeNation({ name, ruler, race, government, capital, focus, color, ai, aiId, persona }, era) {
+  const f = FOCUS[focus] || FOCUS.balanced;
+  const stats = Object.fromEntries(STAT_KEYS.map((k, i) => [k, f.stats[i]]));
+  const population = Math.round((ERAS[era]?.pop || 100000) * (0.85 + Math.random() * 0.3));
+  const n = {
+    id: shortId("n"),
+    name, ruler, race, government, capital, color, focus: FOCUS[focus] ? focus : "balanced",
+    ai: Boolean(ai), aiId: aiId || null, persona: persona || "",
+    stats, population, treasury: f.treasury, military: f.military, influence: f.influence,
+    alive: true,
+  };
+  n.start = { stats: { ...stats }, population, treasury: n.treasury, military: n.military, influence: n.influence, territory: null };
+  return n;
+}
+
+function freeColor(room) {
+  const used = new Set(nationsOf(room).map((n) => n.color));
+  return NATION_COLORS.find((c) => !used.has(c)) || NATION_COLORS[nationsOf(room).length % NATION_COLORS.length];
+}
+
+function randomFreeTerritory(room) {
+  const taken = new Set(Object.keys(room.world.owner));
+  const candidates = WORLD.territories.filter((t) => !taken.has(t.id) && t.area > 150000 && t.area < 2500000);
+  const pool = candidates.length ? candidates : WORLD.territories.filter((t) => !taken.has(t.id));
+  return pool.length ? pool[crypto.randomInt(pool.length)].id : null;
+}
+
+function placeNation(room, nation, territory) {
+  room.world.nations[nation.id] = nation;
+  if (territory) {
+    room.world.owner[territory] = nation.id;
+    nation.start.territory = territory;
   }
 }
 
-const connectedMembers = (room) => [...room.members.values()].filter((m) => m.connected);
-const turnCount = (room) => room.log.filter((e) => e.type === "turn").length;
+/** settings.aiNations에 맞춰 AI 국가를 만들거나 고치거나 없앤다 */
+function syncAiNations(room) {
+  const s = room.settings;
+  const wanted = new Map(s.aiNations.map((a) => [a.id, a]));
+  for (const n of nationsOf(room)) {
+    if (!n.ai) continue;
+    const a = wanted.get(n.aiId);
+    if (!a) {
+      for (const t of territoriesOf(room, n.id)) delete room.world.owner[t];
+      delete room.world.nations[n.id];
+      continue;
+    }
+    Object.assign(n, { name: a.name, ruler: a.ruler, race: a.race, government: a.government, persona: a.persona, color: a.color || n.color });
+    wanted.delete(a.id);
+  }
+  for (const a of wanted.values()) {
+    const n = makeNation({ ...a, capital: "", ai: true, aiId: a.id, color: a.color || freeColor(room) }, s.era);
+    let start = a.start && TERR.has(a.start) && !room.world.owner[a.start] ? a.start : randomFreeTerritory(room);
+    if (start) n.capital = terrName(start);
+    placeNation(room, n, start);
+  }
+}
+
+// ---------------------------------------------------------------- 상태 전송
+
+function nationView(room, n) {
+  const terr = territoriesOf(room, n.id);
+  const player = memberOfNation(room, n.id);
+  return {
+    id: n.id, name: n.name, ruler: n.ruler, race: n.race, government: n.government, capital: n.capital,
+    color: n.color, focus: n.focus, ai: n.ai, persona: n.ai ? n.persona : undefined, alive: n.alive,
+    stats: n.stats, population: n.population, treasury: n.treasury, military: n.military, influence: n.influence,
+    territories: terr, capitalTerritory: n.start?.territory && terr.includes(n.start.territory) ? n.start.territory : terr[0] || null,
+    player: player ? player.name : null,
+    ...economyOf(room, n),
+  };
+}
 
 function publicState(room, viewer) {
+  const t = turnCount(room);
   return {
     t: "state",
     you: viewer.id,
+    yourNation: viewer.nationId,
     hostId: room.hostId,
     settings: room.settings,
-    turn: turnCount(room) + 1,
+    turn: t + 1,
+    date: dateLabel(room.settings, t),
     generating: room.generating ? { kind: room.generating.kind } : null,
     members: [...room.members.values()].map((m) => ({
-      id: m.id,
-      name: m.name,
-      persona: m.persona,
-      connected: m.connected,
-      submitted: m.draft !== null,
-      passed: m.draft === "",
+      id: m.id, name: m.name, persona: m.persona, connected: m.connected,
+      submitted: m.draft !== null, passed: m.draft === "", nationId: m.nationId,
     })),
+    world: {
+      nations: nationsOf(room).map((n) => nationView(room, n)),
+      owner: room.world.owner,
+      relations: Object.entries(room.world.relations).map(([k, v]) => [...k.split("|"), v]),
+    },
     yourDraft: viewer.draft,
     options: {
       models: Object.fromEntries(Object.entries(MODELS).map(([k, v]) => [k, v.label])),
       lengths: Object.fromEntries(Object.entries(LENGTHS).map(([k, v]) => [k, v.label])),
       efforts: EFFORTS,
-      maxCompanions: LIMITS.companions,
+      eras: Object.fromEntries(Object.entries(ERAS).map(([k, v]) => [k, v.label])),
+      units: Object.fromEntries(Object.entries(UNITS).map(([k, v]) => [k, v.label])),
+      focus: Object.fromEntries(Object.entries(FOCUS).map(([k, v]) => [k, v.label])),
+      colors: NATION_COLORS,
+      maxAi: LIMITS.aiNations,
+      maxPlayers: LIMITS.players,
     },
   };
 }
 
 const pushState = (room) => room.members.forEach((m) => send(m.ws, publicState(room, m)));
-const pushLog = (room) => broadcast(room, { t: "log", log: room.log });
+const pushLog = (room) => broadcast(room, { t: "log", log: room.log.map(({ before, ...e }) => e) });
 const notice = (room, text, kind = "info") => broadcast(room, { t: "notice", text, kind });
 
 function systemChat(room, text) {
@@ -196,32 +331,69 @@ function removeMember(room, member, reason) {
   maybeAutoAdvance(room);
 }
 
+// ---------------------------------------------------------------- 경제 (턴마다 자동)
+
+function economyOf(room, n) {
+  const u = UNITS[room.settings.unit].months / 12;
+  const growthYear = 0.003 + (n.stats.internal + n.stats.economy) / 40000;
+  const incomeYear = n.stats.economy * 12 + n.population / 100 + n.influence * 5;
+  const upkeepYear = n.military * 6;
+  return {
+    growth: Math.round(growthYear * 1000) / 10, // 연 %
+    income: Math.round((incomeYear - upkeepYear) * u), // 턴당 국고 변화
+  };
+}
+
+function tickEconomy(room) {
+  const u = UNITS[room.settings.unit].months / 12;
+  for (const n of aliveNations(room)) {
+    const e = economyOf(room, n);
+    n.population = Math.max(0, Math.round(n.population * (1 + (e.growth / 100) * u)));
+    n.treasury = Math.round(n.treasury + e.income);
+  }
+}
+
 // ---------------------------------------------------------------- 프롬프트
 
-function firstLine(s) {
-  const line = String(s || "").split("\n")[0].trim();
-  return line.length > 40 ? line.slice(0, 40) + "…" : line;
+function nationLine(room, n) {
+  const terr = territoriesOf(room, n.id);
+  const who = n.ai ? "AI 국가" : `플레이어: ${memberOfNation(room, n.id)?.name || "자리 비움"}`;
+  const stats = STAT_KEYS.map((k) => `${STAT_KO[k]} ${n.stats[k]}`).join(" · ");
+  return [
+    `- id=${n.id} 「${n.name}」 (${who})${n.alive ? "" : " [멸망]"} 통치자 ${n.ruler || "?"} / 종족 ${n.race || "?"} / 체제 ${n.government || "?"} / 수도 ${n.capital || "?"}`,
+    `  ${stats} · 인구 ${n.population} · 국고 ${n.treasury} · 전력 ${n.military} · 영향력 ${n.influence}`,
+    `  영토(${terr.length}): ${terr.map((t) => `${t} ${terrName(t)}`).join(", ") || "없음"}`,
+    n.ai && n.persona ? `  성향: ${n.persona}` : "",
+  ].filter(Boolean).join("\n");
 }
 
-function formatInputs(inputs, turnNo) {
-  const lines = inputs.map((i) => {
-    const who = `${i.name}${i.ai ? " [AI 동료]" : ""}${i.persona ? ` (${firstLine(i.persona)})` : ""}`;
-    return i.text ? `- ${who}: ${i.text}` : `- ${who}: (이번 턴은 행동 없이 지켜봄)`;
-  });
-  return `[턴 ${turnNo} · 파티원 행동]\n${lines.length ? lines.join("\n") : "(아무도 행동하지 않음 — 이야기를 자연스럽게 이어가 주세요)"}`;
-}
-
-function partyList(room) {
-  const humans = [...room.members.values()].map((m) => `- ${m.name}${m.persona ? `: ${m.persona}` : ""}`);
-  const ais = room.settings.companions.map((c) => `- ${c.name} [AI 동료]${c.persona ? `: ${c.persona}` : ""}`);
-  return [...humans, ...ais].join("\n") || "(없음)";
-}
-
-function worldBlock(room) {
+function worldSnapshot(room) {
+  const t = turnCount(room);
   const s = room.settings;
-  const parts = [];
-  if (s.systemPrompt.trim()) parts.push(`## 세계관 · 캐릭터 설정 (방장 작성)\n${s.systemPrompt.trim()}`);
-  parts.push(`## 현재 파티 구성원\n${partyList(room)}`);
+  const rel = Object.entries(room.world.relations)
+    .filter(([, v]) => v !== "neutral")
+    .map(([k, v]) => {
+      const [a, b] = k.split("|");
+      return `${room.world.nations[a]?.name || a}–${room.world.nations[b]?.name || b}: ${RELATIONS[v]}`;
+    });
+  return [
+    `[현재] ${dateLabel(s, t)} (${t + 1}턴, 한 턴 = ${UNITS[s.unit].label})`,
+    `[국가 현황]\n${aliveNations(room).map((n) => nationLine(room, n)).join("\n") || "(아직 세워진 나라 없음)"}`,
+    `[외교 관계] ${rel.length ? rel.join(" / ") : "특별한 관계 없음 (모두 중립)"}`,
+  ].join("\n");
+}
+
+function formatOrders(inputs) {
+  if (!inputs.length) return "(이번 턴 명령 없음)";
+  return inputs
+    .map((i) => `- 「${i.nationName}」(${i.ai ? "AI" : i.name}): ${i.text || "(이번 턴은 지켜봄)"}`)
+    .join("\n");
+}
+
+function settingBlock(room) {
+  const s = room.settings;
+  const parts = [`## 세계 기본\n시대: ${ERAS[s.era].label} / 시작: ${dateLabel(s, 0)} / 한 턴 = ${UNITS[s.unit].label}`];
+  if (s.systemPrompt.trim()) parts.push(`## 세계관 (방장 작성)\n${s.systemPrompt.trim()}`);
   if (s.memo.trim()) parts.push(`## 기억 메모 (반드시 지킬 것)\n${s.memo.trim()}`);
   return parts.join("\n\n");
 }
@@ -229,101 +401,240 @@ function worldBlock(room) {
 function buildNarratorSystem(room) {
   const length = LENGTHS[room.settings.length] || LENGTHS.normal;
   return [
-    "당신은 여러 파티원이 함께 참여하는 롤플레이 '파티챗'의 진행자이자 작가입니다.",
-    worldBlock(room),
+    "당신은 여러 플레이어가 각자 나라를 다스리는 국가 운영 시뮬레이션 '파티챗'의 진행자(게임 마스터)이자 연대기 작가입니다. 세계 지도는 실제 세계 지도를 쓰지만, 나라와 역사는 이 게임 안에서 새로 만들어집니다.",
+    settingBlock(room),
+    `## 영토 목록 (id 이름)\n${TERR_LIST_TEXT}\n목록에 있는 영토만 쓸 수 있습니다. 주인 없는 영토는 개척하거나 점령할 수 있는 땅입니다.`,
     [
       "## 진행 규칙",
-      "- 매 턴의 사용자 메시지에는 파티원 각자의 행동과 대사가 들어 있습니다. [AI 동료]로 표시된 파티원도 사람 파티원과 똑같이 대우하세요. 모든 입력을 빠짐없이 반영해 하나의 자연스러운 장면으로 이어 쓰세요.",
-      "- 파티원의 대사·행동·감정을 입력된 범위를 넘어 마음대로 정하지 마세요. NPC, 주변 세계, 사건의 반응을 중심으로 서술하세요.",
-      "- 여러 파티원의 행동이 동시에 일어나면 순서와 상호작용을 자연스럽게 엮고, 특정 파티원만 비중이 커지지 않게 고르게 다루세요.",
-      "- 행동에 [주사위 …] 결과가 붙어 있으면 그 수치로 성패를 판정하세요. 최댓값에 가까울수록 크게 성공하고, 낮을수록 실패하거나 대가를 치릅니다.",
-      "- 설정과 지금까지의 이야기와 모순되지 않게 쓰세요.",
-      `- 분량은 공백 포함 약 ${length.chars}자 안팎으로 쓰세요.`,
-      "- 장면은 파티원들이 다음 행동을 고를 수 있는 지점에서 멈추세요.",
-      "- 방장 설정에서 다른 언어나 문체를 지정하지 않았다면 한국어 소설체로 씁니다.",
-      "- 선택지 목록, 해설, 메타 발언 없이 이야기 본문만 출력하세요.",
+      "- 매 턴 사용자 메시지에 현재 세계 현황과 각 나라의 명령이 들어옵니다. 모든 나라의 명령을 빠짐없이 다루고, 그 결과와 세계의 반응을 하나의 연대기 장면으로 이어 쓰세요.",
+      "- 결과는 현실적으로 판정하세요. 능력치(국방·경제·기술·교육·외교·내치), 국고, 전력, 지리(인접한 땅인지, 바다를 건너야 하는지)를 따져 성공과 실패를 정합니다. 무리한 명령은 실패하거나 대가를 치르게 하세요.",
+      "- 명령에 [주사위 …] 결과가 있으면 그 수치를 판정에 반영하세요. 최댓값에 가까울수록 크게 성공합니다.",
+      "- 플레이어 나라의 통치자가 하지 않은 결정을 대신 내리지 마세요. 다른 나라, 백성, 귀족, 이민족, 자연재해, 우연한 사건으로 세계를 움직이세요.",
+      "- 각 나라에 비중을 고르게 주고, 나라 이름은 「」로 감싸 쓰세요.",
+      `- 분량은 공백 포함 약 ${length.chars}자 안팎. 방장이 다른 문체를 정하지 않았다면 한국어 연대기·소설체로 씁니다.`,
+      "- 선택지 목록이나 메타 발언 없이 본문만 쓰세요.",
+      "",
+      "## 상태 반영",
+      "장면을 다 쓴 뒤 apply_world_changes 도구를 정확히 한 번 호출해 이번 턴의 결과를 게임 상태에 반영하세요. 장면에 쓴 일과 숫자가 어긋나지 않게 합니다.",
+      "- nation_changes: 변화가 있는 나라마다 하나. 값은 모두 '증감량'입니다(변화 없으면 0). 능력치는 보통 한 턴에 −10~+10, 큰 사건이어도 ±25를 넘기지 마세요. 인구·국고·전력·영향력은 실제 숫자 증감입니다(예: 징병 → 전력 +30, 국고 −300).",
+      "- 인구 증가와 세금 수입 같은 기본 성장은 서버가 자동으로 계산하니 따로 넣지 마세요. 사건으로 생긴 변화만 넣습니다.",
+      "- territory_changes: 주인이 바뀐 영토만. new_owner는 나라 id, 또는 주인이 없어지면 none.",
+      "- relation_changes: 전쟁 선포, 동맹, 평화 조약 등 관계가 바뀐 경우만.",
+      "- events: 연대기에 남길 이번 턴의 큰 사건 한 줄씩, 최대 3개.",
     ].join("\n"),
   ].join("\n\n");
 }
 
-function buildCompanionSystem(room, comp) {
+function buildLeaderSystem(room, n) {
   return [
-    `당신은 롤플레이 '파티챗'에서 파티원 "${comp.name}"을(를) 맡은 플레이어입니다. 다른 파티원은 사람이거나 다른 AI이고, 장면은 진행자가 씁니다.`,
-    worldBlock(room),
-    `## 당신이 연기할 캐릭터\n이름: ${comp.name}\n${comp.persona || "(설정 없음 — 이야기 흐름에 어울리게 연기)"}`,
+    `당신은 국가 운영 시뮬레이션 '파티챗'에서 AI 국가 「${n.name}」를 다스리는 통치자 ${n.ruler}입니다. 다른 나라는 사람 플레이어이거나 다른 AI입니다. 결과는 진행자가 판정합니다.`,
+    settingBlock(room),
+    `## 당신의 나라\n${nationLine(room, n)}\n성향: ${n.persona || "실리를 따지는 평범한 통치자"}`,
     [
       "## 규칙",
-      `- 이번 턴 ${comp.name}이(가) 하는 행동이나 대사를 1~3문장, 150자 이내로 쓰세요.`,
-      "- 캐릭터의 성격과 말투를 지키고, 직전 장면과 다른 파티원의 이번 턴 행동에 자연스럽게 반응하세요.",
-      "- 행동의 결과나 다른 인물의 반응은 쓰지 마세요. 그건 진행자의 몫입니다. 시도와 말만 씁니다.",
-      "- 다른 파티원을 대신해 말하거나 행동하지 마세요.",
-      "- 대사는 큰따옴표로 감싸고, 이름표나 설명 없이 본문만 출력하세요.",
+      "- 이번 턴 이 나라가 내릴 명령을 1~3문장, 150자 이내로 쓰세요. 내정·외교·군사 중 지금 상황에 맞는 것을 고르세요.",
+      "- 성향을 지키되 나라의 힘(능력치, 국고, 전력)에 맞게 현실적으로 판단하세요.",
+      "- 영토를 노리거나 개척할 때는 영토 이름과 id를 괄호로 적으세요. 예: 몽골(MNG)로 진군한다.",
+      "- 결과나 다른 나라의 반응은 쓰지 마세요. 명령만, 이름표나 설명 없이 본문만 씁니다.",
     ].join("\n"),
   ].join("\n\n");
 }
 
-/** 지난 이야기를 대화 기록으로 만든다. 마지막 사용자 메시지는 호출하는 쪽에서 붙인다. */
-function historyMessages(room) {
+/** 지난 턴들을 대화 기록으로. 마지막 사용자 메시지는 부르는 쪽에서 붙인다 */
+function historyMessages(room, limit) {
   const s = room.settings;
   const turns = room.log.filter((e) => e.type === "turn");
-  const kept = s.historyTurns > 0 ? turns.slice(-s.historyTurns) : turns;
+  const cap = limit ?? (s.historyTurns > 0 ? s.historyTurns : turns.length);
+  const kept = turns.slice(-cap || turns.length);
   const opening = room.log.find((e) => e.type === "opening");
   const messages = [];
   if (opening && kept.length === turns.length) {
-    messages.push({ role: "user", content: "[파티챗 시작] 오프닝 장면을 보여 주세요." });
+    messages.push({ role: "user", content: "[게임 시작] 첫 장면을 보여 주세요." });
     messages.push({ role: "assistant", content: opening.text });
   }
   if (kept.length < turns.length) {
-    messages.push({ role: "user", content: `[안내] 앞선 이야기 ${turns.length - kept.length}턴은 생략되었습니다. 기억 메모와 이어지는 내용을 바탕으로 진행하세요.` });
-    messages.push({ role: "assistant", content: "(앞선 이야기 생략)" });
+    messages.push({ role: "user", content: `[안내] 앞선 ${turns.length - kept.length}턴은 생략되었습니다. 현재 세계 현황과 기억 메모를 기준으로 이어 가세요.` });
+    messages.push({ role: "assistant", content: "(앞선 연대기 생략)" });
   }
   for (const t of kept) {
-    messages.push({ role: "user", content: formatInputs(t.inputs, t.n) });
+    messages.push({ role: "user", content: `[${t.date} · ${t.n}턴 명령]\n${formatOrders(t.inputs)}` });
     messages.push({ role: "assistant", content: t.story });
   }
   return messages;
+}
+
+// ---------------------------------------------------------------- 상태 반영 도구
+
+const intProp = { type: "integer" };
+const WORLD_TOOL = {
+  name: "apply_world_changes",
+  description: "이번 턴 장면의 결과를 게임 상태(능력치, 영토, 외교 관계)에 반영한다. 장면을 다 쓴 뒤 정확히 한 번 호출한다.",
+  strict: true,
+  eager_input_streaming: true,
+  input_schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["nation_changes", "territory_changes", "relation_changes", "events"],
+    properties: {
+      nation_changes: {
+        type: "array",
+        description: "변화가 있는 나라별 증감량. 변화 없는 항목은 0.",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["nation_id", ...STAT_KEYS, "population", "treasury", "military", "influence", "reason"],
+          properties: {
+            nation_id: { type: "string" },
+            defense: intProp, economy: intProp, technology: intProp, education: intProp, diplomacy: intProp, internal: intProp,
+            population: intProp, treasury: intProp, military: intProp, influence: intProp,
+            reason: { type: "string", description: "변화 이유 한 줄" },
+          },
+        },
+      },
+      territory_changes: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["territory_id", "new_owner"],
+          properties: {
+            territory_id: { type: "string", description: "영토 목록의 id" },
+            new_owner: { type: "string", description: "새 주인 나라 id, 또는 none" },
+          },
+        },
+      },
+      relation_changes: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["nation_a", "nation_b", "status"],
+          properties: {
+            nation_a: { type: "string" },
+            nation_b: { type: "string" },
+            status: { type: "string", enum: Object.keys(RELATIONS) },
+          },
+        },
+      },
+      events: { type: "array", items: { type: "string" } },
+    },
+  },
+};
+
+/** 도구 입력을 검증해 세계에 반영하고, 사람이 읽을 변화 목록을 돌려준다 */
+function applyWorldChanges(room, input) {
+  const changes = [];
+  const W = room.world;
+  if (!input || typeof input !== "object") return changes;
+  const arr = (v) => (Array.isArray(v) ? v : []);
+
+  for (const c of arr(input.nation_changes).slice(0, 20)) {
+    const n = W.nations[c?.nation_id];
+    if (!n || !n.alive) continue;
+    const parts = [];
+    for (const k of STAT_KEYS) {
+      const d = clampInt(c[k], -25, 25, 0);
+      if (!d) continue;
+      n.stats[k] = clampInt(n.stats[k] + d, 0, 999, n.stats[k]);
+      parts.push(`${STAT_KO[k]} ${signed(d)}`);
+    }
+    const limits = {
+      population: Math.max(5000, Math.round(n.population * 0.5)),
+      treasury: Math.max(5000, Math.abs(n.treasury) * 2),
+      military: Math.max(300, n.military * 2),
+      influence: 50,
+    };
+    for (const k of ["population", "treasury", "military", "influence"]) {
+      const d = clampInt(c[k], -limits[k], limits[k], 0);
+      if (!d) continue;
+      n[k] = k === "treasury" ? n[k] + d : Math.max(0, n[k] + d);
+      parts.push(`${NUM_KO[k]} ${signed(d)}`);
+    }
+    if (parts.length) changes.push({ kind: "nation", nation: n.id, text: parts.join(" · "), reason: oneLine(c.reason, 80) });
+  }
+
+  for (const c of arr(input.territory_changes).slice(0, 15)) {
+    const tid = String(c?.territory_id || "").toUpperCase();
+    if (!TERR.has(tid)) continue;
+    const to = c.new_owner === "none" ? null : W.nations[c.new_owner];
+    if (c.new_owner !== "none" && (!to || !to.alive)) continue;
+    const from = W.owner[tid] ? W.nations[W.owner[tid]] : null;
+    if ((from?.id || null) === (to?.id || null)) continue;
+    if (to) W.owner[tid] = to.id;
+    else delete W.owner[tid];
+    changes.push({ kind: "territory", territory: tid, from: from?.id || null, to: to?.id || null, text: `${terrName(tid)}: ${from ? `「${from.name}」` : "주인 없음"} → ${to ? `「${to.name}」` : "주인 없음"}` });
+  }
+
+  for (const c of arr(input.relation_changes).slice(0, 10)) {
+    const a = W.nations[c?.nation_a];
+    const b = W.nations[c?.nation_b];
+    if (!a || !b || a.id === b.id || !RELATIONS[c.status]) continue;
+    const key = relKey(a.id, b.id);
+    if ((W.relations[key] || "neutral") === c.status) continue;
+    if (c.status === "neutral") delete W.relations[key];
+    else W.relations[key] = c.status;
+    changes.push({ kind: "relation", status: c.status, text: `「${a.name}」 ↔ 「${b.name}」 ${RELATIONS[c.status]}` });
+  }
+
+  for (const e of arr(input.events).slice(0, 3)) {
+    const text = oneLine(e, 120);
+    if (text) changes.push({ kind: "event", text });
+  }
+
+  // 영토를 모두 잃은 나라는 멸망
+  for (const n of aliveNations(room)) {
+    if (territoriesOf(room, n.id).length === 0 && n.start?.territory) {
+      n.alive = false;
+      changes.push({ kind: "event", text: `「${n.name}」이(가) 마지막 영토를 잃고 멸망했다.` });
+      for (const k of Object.keys(W.relations)) if (k.split("|").includes(n.id)) delete W.relations[k];
+    }
+  }
+  return changes;
 }
 
 // ---------------------------------------------------------------- AI 호출
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function mockScene(inputs) {
-  const acts = inputs.filter((i) => i.text).map((i) => i.name);
+function mockScene(room, inputs) {
+  const names = inputs.map((i) => `「${i.nationName}」`).join(", ");
   return (
-    `(테스트 모드) ${acts.length ? acts.join(", ") + "의 움직임에" : "고요 속에서"} 낡은 문이 낮게 삐걱였다. ` +
-    "안개가 발목을 휘감고, 멀리서 종소리가 한 번 울려 퍼진다.\n\n" +
-    "문틈 사이로 희미한 빛이 새어 나오자, 안쪽에서 쉰 목소리가 들려왔다.\n\n" +
-    "\"이 시간에 손님이라니… 길을 잃은 건가, 아니면 일부러 찾아온 건가?\"\n\n" +
-    "*등불을 든 노인이 천천히 모습을 드러낸다.* 그의 눈이 파티원들을 하나하나 훑는다."
+    `(테스트 모드) ${dateLabel(room.settings, turnCount(room))}, ${names || "세계"}의 움직임으로 대륙이 술렁였다. ` +
+    "국경 마을마다 소문이 퍼지고, 상인들은 길을 바꾸었다.\n\n" +
+    "북쪽 초원에서는 이른 눈이 내렸고, 남쪽 항구에서는 낯선 깃발을 단 배가 닻을 내렸다.\n\n" +
+    "\"이 겨울을 넘기면 지도가 달라질 것이오.\" 한 늙은 사관이 기록을 덮으며 중얼거렸다."
   );
 }
-const mockCompanion = (comp) => `(테스트) ${comp.name}이(가) 주변을 살피며 한 걸음 물러선다. "잠깐, 뭔가 이상해."`;
+function mockTool(room, inputs) {
+  const nation_changes = [];
+  const territory_changes = [];
+  for (const i of inputs) {
+    const z = { defense: 0, economy: 0, technology: 0, education: 0, diplomacy: 0, internal: 0, population: 0, treasury: 0, military: 0, influence: 0 };
+    nation_changes.push({ nation_id: i.nation, ...z, economy: 2, internal: 1, treasury: -120, military: 5, reason: "테스트 변화" });
+    const m = /\(([A-Z]{3}(?:-[A-Z]{1,3})?)\)/.exec(i.text || "");
+    if (m && TERR.has(m[1]) && !room.world.owner[m[1]]) territory_changes.push({ territory_id: m[1], new_owner: i.nation });
+  }
+  return { nation_changes, territory_changes, relation_changes: [], events: ["테스트 모드의 한 해가 지나갔다."] };
+}
 
 /**
- * 스트리밍으로 텍스트를 생성한다. onText로 조각을 넘기고 최종 텍스트를 돌려준다.
+ * 스트리밍으로 생성한다. onText로 조각을 넘기고 { text, toolInput, model, truncated }를 돌려준다.
  * 거절되면 { refused: true }.
  */
-async function runStream(gen, { system, messages, maxTokens, effort, mock, onText }) {
+async function runStream(gen, { system, messages, maxTokens, effort, tools, mock, mockToolInput, onText }) {
   if (MOCK_AI) {
     let text = "";
     for (const piece of mock.match(/.{1,6}/gsu)) {
       if (gen.aborted) throw new Anthropic.APIUserAbortError();
-      await sleep(22);
+      await sleep(18);
       text += piece;
       onText(piece);
     }
-    return { text, model: "mock", truncated: false };
+    return { text, toolInput: mockToolInput || null, model: "mock", truncated: false };
   }
   const model = gen.model;
-  const params = {
-    model,
-    max_tokens: maxTokens,
-    system,
-    messages,
-    output_config: { effort },
-    cache_control: { type: "ephemeral" },
-  };
+  const params = { model, max_tokens: maxTokens, system, messages, output_config: { effort }, cache_control: { type: "ephemeral" } };
+  if (tools) params.tools = tools;
   const stream = MODELS[model].fallback
     ? // 안전 분류기가 거절하면 서버 쪽에서 대체 모델로 이어서 생성한다.
       anthropic.beta.messages.stream({ ...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" })
@@ -334,26 +645,30 @@ async function runStream(gen, { system, messages, maxTokens, effort, mock, onTex
   gen.current = null;
   if (final.stop_reason === "refusal") return { refused: true };
   const text = final.content.filter((b) => b.type === "text").map((b) => b.text).join("");
-  return { text, model: final.model || model, truncated: final.stop_reason === "max_tokens" };
+  const tool = final.content.find((b) => b.type === "tool_use" && b.name === WORLD_TOOL.name);
+  // 출력 한도에 걸리면 도구 입력이 잘렸을 수 있으니 쓰지 않는다
+  const toolInput = tool && final.stop_reason !== "max_tokens" && tool.input && typeof tool.input === "object" ? tool.input : null;
+  return { text, toolInput, model: final.model || model, truncated: final.stop_reason === "max_tokens" };
 }
 
 function collectInputs(room) {
   const inputs = [];
   for (const m of [...room.members.values()].sort((a, b) => a.joinedAt - b.joinedAt)) {
+    const n = m.nationId && room.world.nations[m.nationId];
+    if (!n || !n.alive) continue;
     if (m.draft === null && !m.connected) continue;
-    inputs.push({ name: m.name, persona: m.persona, text: m.draft ?? "" });
+    inputs.push({ name: m.name, nation: n.id, nationName: n.name, text: m.draft ?? "" });
   }
   return inputs;
 }
 
-function cleanCompanionText(text, name) {
+function cleanOrder(text, ruler) {
   let t = text.trim().replace(/^\s*[-*]\s*/, "");
-  const prefix = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[:：]\\s*`);
-  t = t.replace(prefix, "").trim();
+  if (ruler) t = t.replace(new RegExp(`^${ruler.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[:：]\\s*`), "");
   return t.slice(0, 400);
 }
 
-/** kind: "turn" (새 턴) | "regen" (마지막 장면 다시 쓰기) */
+/** kind: "turn" (새 턴) | "regen" (마지막 턴 다시 쓰기) */
 async function generate(room, kind) {
   if (room.generating) return;
   let inputs;
@@ -362,17 +677,16 @@ async function generate(room, kind) {
     const last = room.log.at(-1);
     if (!last || last.type !== "turn") return;
     backup = room.log.pop();
+    room.world = deepCopy(backup.before);
     inputs = backup.inputs.map((i) => ({ ...i }));
   } else {
     inputs = collectInputs(room);
   }
+  const before = deepCopy(room.world);
 
   const s = room.settings;
   const gen = {
-    kind,
-    inputs,
-    aborted: false,
-    current: null,
+    kind, inputs, aborted: false, current: null,
     model: MODELS[s.model] ? s.model : DEFAULT_SETTINGS.model,
     abort() {
       this.aborted = true;
@@ -382,53 +696,63 @@ async function generate(room, kind) {
   room.generating = gen;
   const effort = EFFORTS[s.effort] ? s.effort : "low";
   const turnNo = turnCount(room) + 1;
+  const date = dateLabel(s, turnNo - 1);
   if (kind === "regen") pushLog(room);
-  broadcast(room, { t: "gen_start", kind, inputs, turn: turnNo });
+  broadcast(room, { t: "gen_start", kind, inputs, turn: turnNo, date });
   pushState(room);
 
   let error = null;
   let story = "";
   let servedBy = gen.model;
   let truncated = false;
+  let toolInput = null;
   try {
-    // 1) AI 동료가 차례로 행동한다 (다시 쓰기는 기존 행동 유지)
+    // 1) AI 국가들이 명령을 정한다 (다시 쓰기는 기존 명령 유지)
     if (kind === "turn") {
-      for (const comp of s.companions) {
+      for (const n of aliveNations(room).filter((x) => x.ai)) {
         if (gen.aborted) break;
-        broadcast(room, { t: "comp_start", id: comp.id, name: comp.name });
-        const so_far = inputs.length ? inputs.map((i) => `- ${i.name}: ${i.text || "(지켜봄)"}`).join("\n") : "(아직 아무도 행동하지 않음)";
+        broadcast(room, { t: "comp_start", id: n.id, name: n.name });
         const result = await runStream(gen, {
-          system: buildCompanionSystem(room, comp),
+          system: buildLeaderSystem(room, n),
           messages: [
-            ...historyMessages(room),
-            { role: "user", content: `[턴 ${turnNo} · 지금까지 나온 파티원 행동]\n${so_far}\n\n이번 턴 ${comp.name}의 행동이나 대사를 써 주세요.` },
+            ...historyMessages(room, 3),
+            {
+              role: "user",
+              content: `${worldSnapshot(room)}\n\n[이번 턴 다른 나라들이 이미 내린 명령]\n${formatOrders(inputs)}\n\n「${n.name}」의 이번 턴 명령을 써 주세요.`,
+            },
           ],
           maxTokens: 4000,
           effort: "low",
-          mock: mockCompanion(comp),
-          onText: (d) => broadcast(room, { t: "comp_delta", id: comp.id, text: d }),
+          mock: `(테스트) 「${n.name}」은 국경 수비대를 늘리고 상인들에게 세금을 감면한다.`,
+          onText: (d) => broadcast(room, { t: "comp_delta", id: n.id, text: d }),
         });
-        const text = result.refused ? "" : cleanCompanionText(result.text, comp.name);
-        inputs.push({ name: comp.name, persona: comp.persona, text, ai: true });
-        broadcast(room, { t: "comp_end", id: comp.id, name: comp.name, text });
+        const text = result.refused ? "" : cleanOrder(result.text, n.ruler);
+        inputs.push({ name: n.ruler, nation: n.id, nationName: n.name, text, ai: true });
+        broadcast(room, { t: "comp_end", id: n.id, name: n.name, nation: n.id, nationName: n.name, text });
       }
     }
 
-    // 2) 진행자가 장면을 쓴다
+    // 2) 진행자가 연대기를 쓰고 결과를 반영한다
     if (!gen.aborted) {
       const result = await runStream(gen, {
         system: buildNarratorSystem(room),
-        messages: [...historyMessages(room), { role: "user", content: formatInputs(inputs, turnNo) }],
+        messages: [
+          ...historyMessages(room),
+          { role: "user", content: `${worldSnapshot(room)}\n\n[${date} · ${turnNo}턴 명령]\n${formatOrders(inputs)}` },
+        ],
         maxTokens: 32000,
         effort,
-        mock: mockScene(inputs),
+        tools: [WORLD_TOOL],
+        mock: mockScene(room, inputs),
+        mockToolInput: mockTool(room, inputs),
         onText: (d) => broadcast(room, { t: "delta", text: d }),
       });
-      if (result.refused) error = "AI가 이번 장면을 쓰지 않겠다고 했어요. 행동을 바꾸거나 다른 모델로 다시 해 보세요.";
+      if (result.refused) error = "AI가 이번 장면을 쓰지 않겠다고 했어요. 명령을 바꾸거나 다른 모델로 다시 해 보세요.";
       else {
         story = result.text;
         servedBy = result.model;
         truncated = result.truncated;
+        toolInput = result.toolInput;
       }
     }
   } catch (err) {
@@ -441,10 +765,14 @@ async function generate(room, kind) {
 
   room.generating = null;
 
+  // 진행자가 글 없이 도구만 불렀으면, 사건 목록으로 짧은 연대기를 대신 만든다
+  if (!gen.aborted && !error && !story.trim() && toolInput?.events?.length) story = toolInput.events.join("\n\n");
+
   if (gen.aborted || error || !story.trim()) {
+    room.world = before;
     if (backup) room.log.push(backup);
     if (error) notice(room, error, "error");
-    else if (gen.aborted) notice(room, "생성을 멈췄어요. 제출한 행동은 그대로 남아 있어요.");
+    else if (gen.aborted) notice(room, "생성을 멈췄어요. 낸 명령은 그대로 남아 있어요.");
     else notice(room, "AI 응답이 비어 있어요. 다시 시도해 주세요.", "error");
     broadcast(room, { t: "gen_end", ok: false });
     pushLog(room);
@@ -452,16 +780,22 @@ async function generate(room, kind) {
     return;
   }
 
+  const changes = applyWorldChanges(room, toolInput);
+  tickEconomy(room);
   room.log.push({
     type: "turn",
     n: turnNo,
-    inputs: inputs.map(({ name, persona, text, ai }) => (ai ? { name, persona, text, ai: true } : { name, persona, text })),
+    date,
+    inputs: inputs.map(({ name, nation, nationName, text, ai }) => ({ name, nation, nationName, text, ...(ai ? { ai: true } : {}) })),
     story: story.trim(),
+    changes,
     model: servedBy,
     at: Date.now(),
+    before,
   });
   if (kind === "turn") for (const m of room.members.values()) m.draft = null;
-  if (truncated) notice(room, "출력 한도에 닿아 장면이 중간에 끊겼을 수 있어요.");
+  if (truncated) notice(room, "출력 한도에 닿아 장면이 끊겼고, 이번 턴 수치 변화는 반영하지 못했어요.");
+  else if (!toolInput) notice(room, "이번 턴은 진행자가 수치 변화를 정하지 않았어요. 기본 성장만 반영했어요.");
   broadcast(room, { t: "gen_end", ok: true });
   pushLog(room);
   pushState(room);
@@ -481,10 +815,10 @@ function describeError(err) {
 
 function maybeAutoAdvance(room) {
   if (room.generating || room.settings.mode !== "all") return;
-  const active = connectedMembers(room);
-  if (active.length === 0) return;
-  const allIn = active.every((m) => m.draft !== null);
-  const someoneActed = active.some((m) => m.draft !== "") || room.settings.companions.length > 0;
+  const players = connectedMembers(room).filter((m) => m.nationId && room.world.nations[m.nationId]?.alive);
+  if (players.length === 0) return;
+  const allIn = players.every((m) => m.draft !== null);
+  const someoneActed = players.some((m) => m.draft !== "") || aliveNations(room).some((n) => n.ai);
   if (allIn && someoneActed) generate(room, "turn");
 }
 
@@ -505,14 +839,27 @@ function rollDice(expr) {
 
 // ---------------------------------------------------------------- 설정
 
-function sanitizeCompanions(list, current) {
+function sanitizeColor(c, fallback) {
+  return typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : fallback;
+}
+
+function sanitizeAiNations(list, current) {
   if (!Array.isArray(list)) return current;
   const out = [];
-  for (const c of list.slice(0, LIMITS.companions)) {
-    const name = oneLine(c?.name, LIMITS.name);
+  for (const a of list.slice(0, LIMITS.aiNations)) {
+    const name = oneLine(a?.name, LIMITS.nation);
     if (!name) continue;
-    const id = typeof c.id === "string" && /^[a-f0-9]{10}$/.test(c.id) ? c.id : shortId();
-    out.push({ id, name, persona: clip(c?.persona, LIMITS.persona).trim() });
+    out.push({
+      id: typeof a.id === "string" && /^a[a-f0-9]{8}$/.test(a.id) ? a.id : shortId("a"),
+      name,
+      ruler: oneLine(a.ruler, LIMITS.field) || "이름 없는 군주",
+      race: oneLine(a.race, LIMITS.field),
+      government: oneLine(a.government, LIMITS.field),
+      persona: clip(a.persona, LIMITS.persona).trim(),
+      focus: FOCUS[a.focus] ? a.focus : "balanced",
+      color: sanitizeColor(a.color, ""),
+      start: TERR.has(a.start) ? a.start : "",
+    });
   }
   return out;
 }
@@ -523,15 +870,16 @@ function sanitizeSettings(input, current) {
   if (typeof input.systemPrompt === "string") s.systemPrompt = clip(input.systemPrompt, LIMITS.systemPrompt);
   if (typeof input.opening === "string") s.opening = clip(input.opening, LIMITS.opening);
   if (typeof input.memo === "string") s.memo = clip(input.memo, LIMITS.memo);
+  if (ERAS[input.era]) s.era = input.era;
+  if (input.startYear !== undefined) s.startYear = clampInt(input.startYear, -5000, 5000, s.startYear);
+  if (UNITS[input.unit]) s.unit = input.unit;
   if (MODELS[input.model]) s.model = input.model;
   if (LENGTHS[input.length]) s.length = input.length;
   if (EFFORTS[input.effort]) s.effort = input.effort;
   if (input.mode === "all" || input.mode === "host") s.mode = input.mode;
-  const mp = Number(input.maxPlayers);
-  if (Number.isInteger(mp) && mp >= 1 && mp <= 5) s.maxPlayers = mp;
-  const ht = Number(input.historyTurns);
-  if (Number.isInteger(ht) && ht >= 0 && ht <= 500) s.historyTurns = ht;
-  if ("companions" in input) s.companions = sanitizeCompanions(input.companions, current.companions);
+  if (input.maxPlayers !== undefined) s.maxPlayers = clampInt(input.maxPlayers, 1, LIMITS.players, s.maxPlayers);
+  if (input.historyTurns !== undefined) s.historyTurns = clampInt(input.historyTurns, 0, 500, s.historyTurns);
+  if ("aiNations" in input) s.aiNations = sanitizeAiNations(input.aiNations, current.aiNations);
   return s;
 }
 
@@ -540,7 +888,9 @@ function applyPreset(room, presetKey) {
   if (!p) return;
   room.settings.maxPlayers = p.maxPlayers;
   room.settings.title = p.title;
-  room.settings.companions = COMPANION_TEMPLATES.slice(0, p.companions).map((c) => ({ id: shortId(), ...c }));
+  const picks = [...AI_TEMPLATES].sort(() => Math.random() - 0.5).slice(0, p.ai);
+  room.settings.aiNations = picks.map((a) => ({ id: shortId("a"), ...a, color: "", start: "" }));
+  syncAiNations(room);
 }
 
 function syncOpening(room) {
@@ -554,6 +904,50 @@ function syncOpening(room) {
   if (text) room.log.unshift({ type: "opening", text });
 }
 
+function resetWorld(room) {
+  const W = room.world;
+  W.owner = {};
+  W.relations = {};
+  for (const n of nationsOf(room)) {
+    Object.assign(n, { stats: { ...n.start.stats }, population: n.start.population, treasury: n.start.treasury, military: n.start.military, influence: n.start.influence, alive: true });
+    if (n.start.territory) W.owner[n.start.territory] = n.id;
+  }
+}
+
+function sanitizeNationInput(raw, n, { host }) {
+  if (typeof raw.name === "string" && oneLine(raw.name, LIMITS.nation)) n.name = oneLine(raw.name, LIMITS.nation);
+  for (const k of ["ruler", "race", "government", "capital"]) if (typeof raw[k] === "string") n[k] = oneLine(raw[k], LIMITS.field);
+  if (raw.color) n.color = sanitizeColor(raw.color, n.color);
+  if (!host) return;
+  for (const k of STAT_KEYS) if (raw.stats?.[k] !== undefined) n.stats[k] = clampInt(raw.stats[k], 0, 999, n.stats[k]);
+  if (raw.population !== undefined) n.population = clampInt(raw.population, 0, 5e9, n.population);
+  if (raw.treasury !== undefined) n.treasury = clampInt(raw.treasury, -1e9, 1e9, n.treasury);
+  if (raw.military !== undefined) n.military = clampInt(raw.military, 0, 1e7, n.military);
+  if (raw.influence !== undefined) n.influence = clampInt(raw.influence, 0, 1e5, n.influence);
+}
+
+function sanitizeImportedWorld(world) {
+  if (!world || typeof world !== "object" || typeof world.nations !== "object") return null;
+  const out = emptyWorld();
+  for (const raw of Object.values(world.nations).slice(0, 30)) {
+    if (!raw || typeof raw.id !== "string" || !/^n[a-f0-9]{8}$/.test(raw.id)) continue;
+    const n = makeNation({ name: oneLine(raw.name, LIMITS.nation) || "이름 없는 나라", focus: raw.focus, color: sanitizeColor(raw.color, NATION_COLORS[0]), ai: raw.ai, aiId: raw.aiId, persona: clip(raw.persona, LIMITS.persona) }, "medieval");
+    n.id = raw.id;
+    sanitizeNationInput(raw, n, { host: true });
+    n.alive = raw.alive !== false;
+    if (raw.start && typeof raw.start === "object") {
+      n.start = { stats: { ...n.stats, ...(raw.start.stats || {}) }, population: clampInt(raw.start.population, 0, 5e9, n.population), treasury: clampInt(raw.start.treasury, -1e9, 1e9, n.treasury), military: clampInt(raw.start.military, 0, 1e7, n.military), influence: clampInt(raw.start.influence, 0, 1e5, n.influence), territory: TERR.has(raw.start.territory) ? raw.start.territory : null };
+    }
+    out.nations[n.id] = n;
+  }
+  for (const [t, nid] of Object.entries(world.owner || {})) if (TERR.has(t) && out.nations[nid]) out.owner[t] = nid;
+  for (const [k, v] of Object.entries(world.relations || {})) {
+    const [a, b] = String(k).split("|");
+    if (out.nations[a] && out.nations[b] && RELATIONS[v]) out.relations[relKey(a, b)] = v;
+  }
+  return out;
+}
+
 function sanitizeImportedLog(log) {
   if (!Array.isArray(log)) return null;
   const out = [];
@@ -564,13 +958,14 @@ function sanitizeImportedLog(log) {
     } else if (e?.type === "turn" && typeof e.story === "string") {
       n += 1;
       const inputs = Array.isArray(e.inputs)
-        ? e.inputs.slice(0, 10).map((i) => {
-            const o = { name: oneLine(i?.name, LIMITS.name) || "?", persona: clip(i?.persona, LIMITS.persona), text: clip(i?.text, LIMITS.action) };
+        ? e.inputs.slice(0, 20).map((i) => {
+            const o = { name: oneLine(i?.name, LIMITS.name) || "?", nation: oneLine(i?.nation, 12), nationName: oneLine(i?.nationName, LIMITS.nation), text: clip(i?.text, LIMITS.action) };
             if (i?.ai) o.ai = true;
             return o;
           })
         : [];
-      out.push({ type: "turn", n, inputs, story: clip(e.story, 60000), model: oneLine(e.model, 40), at: Number(e.at) || 0 });
+      const changes = Array.isArray(e.changes) ? e.changes.slice(0, 40).map((c) => ({ kind: oneLine(c?.kind, 12), text: oneLine(c?.text, 200), reason: oneLine(c?.reason, 100), nation: oneLine(c?.nation, 12), status: oneLine(c?.status, 12), territory: oneLine(c?.territory, 12) })) : [];
+      out.push({ type: "turn", n, date: oneLine(e.date, 30), inputs, story: clip(e.story, 60000), changes, model: oneLine(e.model, 40), at: Number(e.at) || 0, before: null });
     }
   }
   return out;
@@ -586,10 +981,62 @@ function handleMessage(conn, msg) {
     if (!isHost) send(member.ws, { t: "error", text: "방장만 할 수 있어요." });
     return isHost;
   };
+  const myNation = member.nationId ? room.world.nations[member.nationId] : null;
 
   switch (msg.t) {
+    case "nation_found": {
+      if (room.generating) return send(member.ws, { t: "error", text: "장면을 쓰는 중이에요. 끝나면 다시 해 주세요." });
+      if (myNation?.alive) return send(member.ws, { t: "error", text: "이미 다스리는 나라가 있어요." });
+      const tid = String(msg.territory || "");
+      if (!TERR.has(tid)) return send(member.ws, { t: "error", text: "건국할 땅을 지도에서 골라 주세요." });
+      if (room.world.owner[tid]) return send(member.ws, { t: "error", text: "이미 주인이 있는 땅이에요. 빈 땅을 골라 주세요." });
+      const name = oneLine(msg.name, LIMITS.nation);
+      if (!name) return send(member.ws, { t: "error", text: "나라 이름을 적어 주세요." });
+      const n = makeNation(
+        {
+          name,
+          ruler: oneLine(msg.ruler, LIMITS.field) || member.name,
+          race: oneLine(msg.race, LIMITS.field) || "인간",
+          government: oneLine(msg.government, LIMITS.field) || "왕정",
+          capital: oneLine(msg.capital, LIMITS.field) || terrName(tid),
+          focus: msg.focus,
+          color: sanitizeColor(msg.color, freeColor(room)),
+        },
+        room.settings.era,
+      );
+      placeNation(room, n, tid);
+      member.nationId = n.id;
+      member.draft = null;
+      notice(room, `${member.name}님이 ${terrName(tid)}에 「${n.name}」을(를) 세웠어요.`);
+      pushState(room);
+      return;
+    }
+    case "nation_edit": {
+      const target = room.world.nations[msg.id];
+      if (!target) return;
+      if (!isHost && target.id !== member.nationId) return send(member.ws, { t: "error", text: "내 나라만 고칠 수 있어요." });
+      sanitizeNationInput(msg.nation || {}, target, { host: isHost });
+      if (target.ai) {
+        const a = room.settings.aiNations.find((x) => x.id === target.aiId);
+        if (a) Object.assign(a, { name: target.name, ruler: target.ruler, race: target.race, government: target.government, color: target.color });
+      }
+      pushState(room);
+      return;
+    }
+    case "territory_set": {
+      if (!hostOnly() || room.generating) return;
+      const tid = String(msg.territory || "");
+      if (!TERR.has(tid)) return;
+      if (msg.owner && room.world.nations[msg.owner]) room.world.owner[tid] = msg.owner;
+      else delete room.world.owner[tid];
+      const owner = room.world.nations[room.world.owner[tid]];
+      notice(room, `방장이 ${terrName(tid)}의 주인을 ${owner ? `「${owner.name}」` : "없음"}으로 바꿨어요.`);
+      pushState(room);
+      return;
+    }
     case "submit": {
-      if (room.generating) return send(member.ws, { t: "error", text: "장면을 쓰는 중이에요. 끝나면 제출해 주세요." });
+      if (room.generating) return send(member.ws, { t: "error", text: "장면을 쓰는 중이에요. 끝나면 내 주세요." });
+      if (!myNation?.alive) return send(member.ws, { t: "error", text: "먼저 지도에서 땅을 골라 나라를 세워 주세요." });
       const text = clip(msg.text, LIMITS.action).trim();
       if (!text) return;
       member.draft = text;
@@ -598,7 +1045,7 @@ function handleMessage(conn, msg) {
       return;
     }
     case "pass": {
-      if (room.generating) return;
+      if (room.generating || !myNation?.alive) return;
       member.draft = "";
       pushState(room);
       maybeAutoAdvance(room);
@@ -650,6 +1097,8 @@ function handleMessage(conn, msg) {
     }
     case "regen": {
       if (!hostOnly() || room.generating) return;
+      const last = room.log.at(-1);
+      if (!last?.before) return send(member.ws, { t: "error", text: "불러온 기록의 턴은 다시 쓸 수 없어요." });
       generate(room, "regen");
       return;
     }
@@ -662,14 +1111,15 @@ function handleMessage(conn, msg) {
       if (!hostOnly() || room.generating) return;
       const last = room.log.at(-1);
       if (!last || last.type !== "turn") return;
+      if (!last.before) return send(member.ws, { t: "error", text: "불러온 기록의 턴은 되돌릴 수 없어요." });
       room.log.pop();
-      // 되돌린 턴의 행동을 각자의 입력칸에 다시 넣어 준다.
+      room.world = deepCopy(last.before);
       for (const input of last.inputs) {
         if (input.ai) continue;
-        const m = [...room.members.values()].find((x) => x.name === input.name);
+        const m = [...room.members.values()].find((x) => x.nationId === input.nation);
         if (m) m.draft = input.text || null;
       }
-      notice(room, `방장이 ${last.n}턴을 되돌렸어요.`);
+      notice(room, `방장이 ${last.n}턴을 되돌렸어요. 세계 상태도 그 전으로 돌아갔어요.`);
       pushLog(room);
       pushState(room);
       return;
@@ -687,9 +1137,10 @@ function handleMessage(conn, msg) {
     case "reset": {
       if (!hostOnly() || room.generating) return;
       room.log = [];
+      resetWorld(room);
       for (const m of room.members.values()) m.draft = null;
       syncOpening(room);
-      notice(room, "방장이 이야기를 처음부터 다시 시작했어요.");
+      notice(room, "방장이 처음부터 다시 시작했어요. 나라들은 건국 당시로 돌아갔어요.");
       pushLog(room);
       pushState(room);
       return;
@@ -697,6 +1148,7 @@ function handleMessage(conn, msg) {
     case "settings": {
       if (!hostOnly() || typeof msg.settings !== "object" || !msg.settings) return;
       room.settings = sanitizeSettings(msg.settings, room.settings);
+      syncAiNations(room);
       syncOpening(room);
       notice(room, "방장이 설정을 바꿨어요.");
       pushLog(room);
@@ -707,14 +1159,36 @@ function handleMessage(conn, msg) {
       if (!hostOnly() || room.generating) return;
       const log = sanitizeImportedLog(msg.data?.log);
       if (!log) return send(member.ws, { t: "error", text: "불러올 수 없는 파일이에요." });
-      if (msg.data?.settings && typeof msg.data.settings === "object") {
-        room.settings = sanitizeSettings(msg.data.settings, room.settings);
+      if (msg.data?.settings && typeof msg.data.settings === "object") room.settings = sanitizeSettings(msg.data.settings, room.settings);
+      const world = sanitizeImportedWorld(msg.data?.world);
+      if (world) {
+        room.world = world;
+        // 같은 이름의 사람에게 원래 나라를 다시 맡긴다
+        for (const m of room.members.values()) {
+          if (m.nationId && room.world.nations[m.nationId]) continue;
+          m.nationId = null;
+        }
       }
       room.log = log;
       if (!log.some((e) => e.type === "opening")) syncOpening(room);
       for (const m of room.members.values()) m.draft = null;
-      notice(room, "방장이 저장된 이야기를 불러왔어요.");
+      notice(room, "방장이 저장된 세계를 불러왔어요.");
       pushLog(room);
+      pushState(room);
+      return;
+    }
+    case "export": {
+      const data = { app: "party-chat", version: 3, exportedAt: new Date().toISOString(), settings: room.settings, world: room.world, log: room.log.map(({ before, ...e }) => e) };
+      send(member.ws, { t: "export_data", purpose: msg.purpose === "download" ? "download" : "backup", data });
+      return;
+    }
+    case "claim": {
+      // 불러온 세계에서 주인 없는 플레이어 나라를 맡는다
+      const target = room.world.nations[msg.id];
+      if (!target || target.ai || !target.alive) return;
+      if ([...room.members.values()].some((m) => m.nationId === target.id && m !== member)) return send(member.ws, { t: "error", text: "다른 사람이 다스리고 있는 나라예요." });
+      member.nationId = target.id;
+      notice(room, `${member.name}님이 「${target.name}」을(를) 맡았어요.`);
       pushState(room);
       return;
     }
@@ -764,7 +1238,6 @@ function handleJoin(conn, ws, msg) {
 
   let member = [...room.members.values()].find((m) => m.token === token);
   if (member) {
-    // 재접속
     clearTimeout(member.leaveTimer);
     if (member.ws && member.ws !== ws) {
       send(member.ws, { t: "replaced" });
@@ -780,16 +1253,12 @@ function handleJoin(conn, ws, msg) {
       return send(ws, { t: "join_error", text });
     }
     member = {
-      id: crypto.randomUUID(),
-      token,
-      name,
-      persona: clip(msg.persona, LIMITS.persona).trim(),
-      ws,
-      connected: true,
-      draft: null,
-      joinedAt: Date.now(),
-      leaveTimer: null,
+      id: crypto.randomUUID(), token, name, persona: clip(msg.persona, LIMITS.persona).trim(),
+      ws, connected: true, draft: null, joinedAt: Date.now(), leaveTimer: null, nationId: null,
     };
+    // 예전에 같은 기기로 세운 나라가 남아 있으면 다시 맡는다
+    const prev = room.pastNations?.[token];
+    if (prev && room.world.nations[prev] && !memberOfNation(room, prev)) member.nationId = prev;
     room.members.set(member.id, member);
     room.emptySince = null;
     notice(room, `${member.name}님이 들어왔어요.`);
@@ -798,11 +1267,9 @@ function handleJoin(conn, ws, msg) {
   conn.member = member;
   assignHostIfNeeded(room);
   send(ws, { t: "joined", roomKey: room.key.slice(0, 16), isNewRoom: room.log.length === 0, created });
-  send(ws, { t: "log", log: room.log });
+  send(ws, { t: "log", log: room.log.map(({ before, ...e }) => e) });
   send(ws, { t: "ooc_history", entries: room.ooc.slice(-50) });
-  if (room.generating) {
-    send(ws, { t: "gen_start", kind: room.generating.kind, inputs: room.generating.inputs, resumed: true });
-  }
+  if (room.generating) send(ws, { t: "gen_start", kind: room.generating.kind, inputs: room.generating.inputs, resumed: true });
   pushState(room);
 }
 
@@ -811,11 +1278,12 @@ function handleClose(conn, ws) {
   if (!room || !member || member.ws !== ws) return;
   member.connected = false;
   member.ws = null;
-  // 방장이 잠깐 끊겨도 바로 넘기지 않고, 유예 시간이 지나 퇴장 처리될 때 넘긴다.
   pushState(room);
   maybeAutoAdvance(room);
   member.leaveTimer = setTimeout(() => {
     if (!member.connected && room.members.get(member.id) === member) {
+      // 나간 사람의 나라는 남겨 두고, 같은 기기로 돌아오면 다시 맡긴다
+      if (member.nationId) (room.pastNations ||= {})[member.token] = member.nationId;
       removeMember(room, member, "나갔어요.");
     }
   }, RECONNECT_GRACE_MS);
@@ -825,28 +1293,30 @@ function handleClose(conn, ws) {
 
 const app = express();
 app.disable("x-powered-by");
+app.use(compression());
 app.get("/healthz", (_req, res) => res.send("ok"));
 app.get("/config", (_req, res) => res.json({ needsAccess: Boolean(ACCESS_PASSWORD), mock: MOCK_AI }));
-app.use(
-  "/fonts/pretendard",
-  express.static(path.join(here, "node_modules/pretendard/dist/web/variable"), { maxAge: "30d", immutable: true }),
-);
+app.get("/world.json", (req, res) => {
+  res.set("ETag", WORLD_ETAG);
+  res.set("Cache-Control", "public, max-age=86400");
+  if (req.headers["if-none-match"] === WORLD_ETAG) return res.status(304).end();
+  res.type("application/json").send(WORLD_JSON);
+});
+app.use("/fonts/pretendard", express.static(path.join(here, "node_modules/pretendard/dist/web/variable"), { maxAge: "30d", immutable: true }));
 app.use(express.static(path.join(here, "public"), { extensions: ["html"] }));
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 512 * 1024 });
+const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 2 * 1024 * 1024 });
 
 wss.on("connection", (ws) => {
   const conn = { room: null, member: null, joinAttempts: 0, msgTimes: [] };
   ws.isAlive = true;
   ws.on("pong", () => (ws.isAlive = true));
   ws.on("message", (raw) => {
-    // 간단한 도배 방지: 10초에 40개 이상 메시지면 무시
     const now = Date.now();
     conn.msgTimes = conn.msgTimes.filter((t) => now - t < 10000);
     conn.msgTimes.push(now);
     if (conn.msgTimes.length > 40) return;
-
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -869,7 +1339,6 @@ wss.on("connection", (ws) => {
   ws.on("close", () => handleClose(conn, ws));
 });
 
-// 끊긴 연결 정리 + 무료 호스팅에서 연결 유지
 setInterval(() => {
   for (const ws of wss.clients) {
     if (!ws.isAlive) {

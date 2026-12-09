@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>파티챗</title>
-  <meta name="description" content="친구와, 또는 AI 동료와 함께 쓰는 롤플레이 이야기" />
+  <meta name="description" content="나라를 세우고, 친구 또는 AI 국가들과 함께 세계사를 쓰는 국가 운영 파티챗" />
   <script>
     try { const t = localStorage.getItem("pc-theme"); if (t) document.documentElement.dataset.theme = t; } catch {}
   </script>
@@ -25,6 +25,11 @@
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></symbol>
   </svg>
 
   <!-- 입장 -->
@@ -33,25 +38,20 @@
       <div class="hero">
         <h1><svg class="hero-logo" role="img" aria-label="파티챗"><use href="#logotype"/></svg></h1>
         <svg class="band" aria-hidden="true"><defs><pattern id="noemun" width="30" height="14" patternUnits="userSpaceOnUse"><path d="M3 12V2H14V9H7V5H10.5" fill="none" stroke-width="1.6" stroke-linecap="square" style="stroke:var(--accent)"/><path d="M23 4.5l2.5 2.5-2.5 2.5-2.5-2.5z" style="fill:var(--accent)"/></pattern></defs><rect width="100%" height="14" fill="url(#noemun)"/></svg>
-        <p class="hero-sub">모여 앉아 <b>함께</b> 쓰는 이야기</p>
+        <p class="hero-sub">나라를 세우고, <b>함께</b> 세계사를 씁니다</p>
       </div>
-      <p class="lede">각자 자기 캐릭터의 행동을 적으면 진행자가 모두의 행동을 엮어 다음 장면을 씁니다. 친구가 없어도 괜찮아요. AI 동료가 빈자리를 채워 줘요.</p>
-      <div class="sample" aria-hidden="true">
-        <div class="acts">
-          <div class="act" style="--c:var(--accent)"><div class="who">아렌</div><div class="said">검 손잡이에 손을 얹고 문을 민다</div></div>
-          <div class="act" style="--c:color-mix(in srgb, var(--accent) 45%, var(--muted))"><div class="who">세라 <span class="tag ai">AI</span></div><div class="said">“잠깐. 바닥에 발자국이 새로 났어.”</div></div>
-        </div>
-        <p>문이 삐걱이며 열리자 안쪽의 촛불이 일제히 흔들렸다. <span class="dlg">“이 시간에 손님이라니.”</span> 등불을 든 노인이 두 사람을 번갈아 보았다.</p>
+      <div class="preview" aria-hidden="true">
+        <svg id="preview-map" class="map-svg"></svg>
       </div>
-      <p class="foot">혼자서도, 둘이서도, 다섯이서도.</p>
+      <p class="lede">세계 지도 위 빈 땅에 나라를 세우고, 매 턴 내정·외교·군사 명령을 내리세요. 진행자가 모든 나라의 명령을 엮어 연대기를 쓰고, 국력과 국경이 실제로 바뀝니다.</p>
     </section>
 
     <form id="join-form" class="join-form" autocomplete="off">
       <h2>어떻게 놀까요?</h2>
       <div class="modes" role="radiogroup">
-        <label class="mode"><input type="radio" name="preset" value="solo" checked /><span><b>혼자 하기</b><small>나와 AI 동료 둘이 한 파티가 돼요</small><i>1 + AI 2</i></span></label>
-        <label class="mode"><input type="radio" name="preset" value="duo" /><span><b>둘이서</b><small>친구 한 명과 AI 동료 둘</small><i>2 + AI 2</i></span></label>
-        <label class="mode"><input type="radio" name="preset" value="party" /><span><b>여럿이서</b><small>사람끼리만, 최대 다섯 명</small><i>2–5</i></span></label>
+        <label class="mode"><input type="radio" name="preset" value="solo" checked /><span><b>혼자 하기</b><small>나와 AI 국가 둘이 세계를 나눠 가져요</small><i>1 + AI 2</i></span></label>
+        <label class="mode"><input type="radio" name="preset" value="duo" /><span><b>둘이서</b><small>친구 한 명과 AI 국가 둘</small><i>2 + AI 2</i></span></label>
+        <label class="mode"><input type="radio" name="preset" value="party" /><span><b>여럿이서</b><small>사람끼리만, 최대 여덟 나라</small><i>2–8</i></span></label>
         <label class="mode"><input type="radio" name="preset" value="join" /><span><b>친구 방에 들어가기</b><small>친구에게 받은 방 코드가 있어요</small><i></i></span></label>
       </div>
       <label class="field" id="access-field" hidden>
@@ -69,12 +69,9 @@
         <span>닉네임</span>
         <input id="j-name" type="text" maxlength="20" required placeholder="민수" />
       </label>
-      <label class="field">
-        <span>내 캐릭터 <small>안 적어도 돼요</small></span>
-        <textarea id="j-persona" maxlength="600" rows="3" placeholder="아렌. 몰락한 왕국의 젊은 기사. 말수가 적고 검을 잘 쓴다."></textarea>
-      </label>
       <p id="join-error" class="error" role="alert"></p>
       <button type="submit" class="btn primary lg" id="join-btn">방 만들기</button>
+      <p class="hint">들어가면 지도에서 빈 땅을 골라 나라를 세워요.</p>
       <p id="mock-note" class="mock-note" hidden>테스트 모드로 실행 중이에요. AI를 실제로 부르지 않고 미리 적힌 글로 대신해요.</p>
     </form>
   </main>
@@ -84,74 +81,91 @@
     <header class="bar">
       <a class="wordmark" href="./" title="파티챗" aria-label="파티챗"><svg class="mark"><use href="#mark"/></svg><svg class="logotype" aria-hidden="true"><use href="#logotype"/></svg></a>
       <i class="sep"></i>
-      <div class="bar-title"><b id="room-title">이름 없는 모험</b><span id="room-sub"></span></div>
+      <div class="bar-title"><b id="room-title">이름 없는 세계</b><span id="room-date" class="date"></span><span id="room-sub"></span></div>
       <span id="live" class="live"><i></i><span class="txt" id="live-text">대기 중</span></span>
       <div class="bar-btns">
+        <button class="btn quiet sm" id="map-toggle" title="지도 접기/펴기 (/지도)"><svg class="icon"><use href="#i-map"/></svg></button>
         <button class="btn quiet sm" id="help-btn" title="단축키와 명령어 (Ctrl+/)"><svg class="icon"><use href="#i-key"/></svg></button>
         <button class="btn quiet sm" id="theme-btn" title="밤/낮 바꾸기"><svg class="icon"><use id="theme-icon" href="#i-sun"/></svg></button>
-        <button class="btn quiet sm menu-btn" id="menu-btn" title="파티 · 잡담 · 설정"><svg class="icon"><use href="#i-menu"/></svg><i class="dot" id="menu-dot" hidden></i></button>
+        <button class="btn quiet sm menu-btn" id="menu-btn" title="나라 · 세계 · 잡담 · 설정"><svg class="icon"><use href="#i-menu"/></svg><i class="dot" id="menu-dot" hidden></i></button>
       </div>
     </header>
 
     <div class="main">
-      <section class="story-col">
-        <div id="feed" class="feed" aria-live="polite"><div class="feed-inner" id="feed-inner"></div></div>
-        <button id="jump-btn" class="jump" hidden>새 장면 보기 ↓</button>
-        <footer class="dock" id="dock">
-          <div class="dock-inner">
-            <div id="restore-banner" class="banner" hidden>
-              <span>이 기기에 이 방에서 쓰던 이야기가 남아 있어요.</span>
-              <button id="restore-yes" class="btn primary sm">이어서 하기</button>
-              <button id="restore-no" class="btn sm">새로 시작</button>
-            </div>
-            <div id="roster" class="roster"></div>
-            <div id="palette" class="palette" role="listbox" hidden></div>
-            <form id="action-form" class="box">
-              <div class="box-top">
-                <div class="kind" role="radiogroup" aria-label="입력 종류">
-                  <label><input type="radio" name="kind" value="act" checked /><span>행동</span></label>
-                  <label><input type="radio" name="kind" value="say" /><span>대사</span></label>
-                </div>
-                <span class="hint"><kbd>/</kbd> 명령어 · <kbd>;</kbd> 내 단축어</span>
-              </div>
-              <textarea id="action-input" rows="2" maxlength="2000" placeholder="무엇을 할까요?"></textarea>
-              <div class="box-foot">
-                <div class="snips" id="snips"></div>
-                <button type="button" id="pass-btn" class="btn quiet sm">이번엔 지켜보기</button>
-                <button type="submit" id="submit-btn" class="btn primary sm">내기</button>
-              </div>
-            </form>
-            <div class="under">
-              <span id="status" class="status"></span>
-              <span id="host-line" class="host-line" hidden>
-                <button class="link accent" id="advance-btn">지금 진행</button>
-                <button class="link" id="regen-btn">다시 쓰기</button>
-                <button class="link" id="undo-btn">되돌리기</button>
-                <button class="link danger" id="stop-btn" hidden>멈추기</button>
-              </span>
-              <button class="link" id="unsubmit-btn" hidden>낸 것 고치기</button>
-            </div>
+      <section class="center" id="center">
+        <div class="map-wrap" id="map-wrap">
+          <svg id="map" class="map-svg" role="img" aria-label="세계 지도"></svg>
+          <div id="map-tip" class="map-tip" hidden></div>
+          <div id="found-banner" class="found-banner" hidden>
+            <b>나라를 세울 땅을 고르세요</b>
+            <span>지도에서 색이 없는 빈 땅을 누르면 건국할 수 있어요.</span>
           </div>
-        </footer>
+          <div id="terr-card" class="terr-card" hidden></div>
+          <div class="map-ctrl">
+            <button class="btn sm" id="zoom-in" title="확대"><svg class="icon"><use href="#i-plus"/></svg></button>
+            <button class="btn sm" id="zoom-out" title="축소"><svg class="icon"><use href="#i-minus"/></svg></button>
+            <button class="btn sm" id="zoom-fit" title="세계 전체"><svg class="icon"><use href="#i-globe"/></svg></button>
+            <button class="btn sm" id="zoom-mine" title="내 나라로"><svg class="icon"><use href="#i-flag"/></svg></button>
+          </div>
+          <div class="map-legend" id="map-legend"></div>
+        </div>
+        <div class="splitter" id="splitter" role="separator" aria-label="지도 크기 조절" tabindex="0"></div>
+        <section class="story-col">
+          <div id="feed" class="feed" aria-live="polite"><div class="feed-inner" id="feed-inner"></div></div>
+          <button id="jump-btn" class="jump" hidden>새 장면 보기 ↓</button>
+          <footer class="dock" id="dock">
+            <div class="dock-inner">
+              <div id="restore-banner" class="banner" hidden>
+                <span>이 기기에 이 방에서 하던 세계가 남아 있어요.</span>
+                <button id="restore-yes" class="btn primary sm">이어서 하기</button>
+                <button id="restore-no" class="btn sm">새로 시작</button>
+              </div>
+              <div id="roster" class="roster"></div>
+              <div id="palette" class="palette" role="listbox" hidden></div>
+              <form id="action-form" class="box">
+                <div class="box-top">
+                  <span class="as" id="as-nation"></span>
+                  <div class="kind" role="radiogroup" aria-label="입력 종류">
+                    <label><input type="radio" name="kind" value="act" checked /><span>명령</span></label>
+                    <label><input type="radio" name="kind" value="say" /><span>연설</span></label>
+                  </div>
+                  <span class="hint"><kbd>/</kbd> 명령어 · <kbd>;</kbd> 내 단축어</span>
+                </div>
+                <textarea id="action-input" rows="2" maxlength="2000" placeholder="이번 턴 우리 나라는 무엇을 할까요?"></textarea>
+                <div class="box-foot">
+                  <div class="snips" id="snips"></div>
+                  <button type="button" id="pass-btn" class="btn quiet sm">이번엔 지켜보기</button>
+                  <button type="submit" id="submit-btn" class="btn primary sm">내기</button>
+                </div>
+              </form>
+              <div class="under">
+                <span id="status" class="status"></span>
+                <span id="host-line" class="host-line" hidden>
+                  <button class="link accent" id="advance-btn">지금 진행</button>
+                  <button class="link" id="regen-btn">다시 쓰기</button>
+                  <button class="link" id="undo-btn">되돌리기</button>
+                  <button class="link danger" id="stop-btn" hidden>멈추기</button>
+                </span>
+                <button class="link" id="unsubmit-btn" hidden>낸 것 고치기</button>
+              </div>
+            </div>
+          </footer>
+        </section>
       </section>
 
-      <aside class="side" aria-label="파티와 설정">
+      <aside class="side" aria-label="나라와 설정">
         <nav class="tabs">
-          <button data-tab="party" class="on">파티</button>
+          <button data-tab="nation" class="on">우리나라</button>
+          <button data-tab="world">세계</button>
           <button data-tab="chat">잡담<i class="dot" id="chat-dot" hidden></i></button>
           <button data-tab="settings">설정</button>
           <button data-tab="records">기록</button>
           <button class="btn quiet sm close" id="side-close" aria-label="닫기">닫기</button>
         </nav>
 
-        <section data-pane="party" class="pane on">
-          <div class="invite">
-            <div><small>방 코드</small><b id="invite-code">••••</b></div>
-            <button class="btn sm" id="copy-invite">초대 문구 복사</button>
-          </div>
-          <ul id="people" class="people"></ul>
-          <button class="btn sm" id="profile-btn">내 캐릭터 고치기</button>
-        </section>
+        <section data-pane="nation" class="pane on" id="pane-nation"></section>
+
+        <section data-pane="world" class="pane" id="pane-world"></section>
 
         <section data-pane="chat" class="pane chat-pane">
           <div id="ooc-list" class="ooc-list"><p class="ooc-empty">진행자는 못 보는 우리끼리 대화방이에요.</p></div>
@@ -164,48 +178,46 @@
         <section data-pane="settings" class="pane">
           <p id="settings-readonly" class="note" hidden>설정은 방장만 바꿀 수 있어요. 지금 값은 볼 수 있어요.</p>
           <form id="settings-form" class="form">
-            <label class="field"><span>방 이름</span><input type="text" name="title" maxlength="40" /></label>
-            <label class="field"><span>세계관과 등장인물</span>
-              <textarea name="systemPrompt" rows="9" maxlength="30000" placeholder="어떤 세계인지, 어떤 인물이 나오는지, 분위기와 말투는 어떤지 자유롭게 적어 주세요."></textarea>
+            <label class="field"><span>세계 이름</span><input type="text" name="title" maxlength="40" /></label>
+            <div class="field"><span>시대</span><div class="choice wrap" id="choice-era"></div></div>
+            <div class="row2">
+              <label class="field"><span>시작 연도 <small>음수는 기원전</small></span><input type="text" name="startYear" inputmode="numeric" maxlength="6" /></label>
+              <div class="field"><span>한 턴</span><div class="choice" id="choice-unit"></div></div>
+            </div>
+            <label class="field"><span>세계관 <small>선택</small></span>
+              <textarea name="systemPrompt" rows="7" maxlength="30000" placeholder="세계의 분위기, 마법이나 기술 수준, 특별한 규칙 등을 자유롭게 적어 주세요. 비워 두면 시대에 맞춰 진행해요."></textarea>
             </label>
             <label class="field"><span>첫 장면 <small>비워 두면 첫 턴부터 시작해요</small></span>
-              <textarea name="opening" rows="5" maxlength="12000"></textarea>
+              <textarea name="opening" rows="4" maxlength="12000"></textarea>
             </label>
             <label class="field"><span>기억 메모 <small>진행자가 항상 기억할 것</small></span>
-              <textarea name="memo" rows="3" maxlength="8000" placeholder="리나는 아직 아렌의 정체를 모른다. 2턴에서 은 열쇠를 얻었다."></textarea>
+              <textarea name="memo" rows="3" maxlength="8000" placeholder="북방 칸국과 세종은 3턴에 상호 불가침 조약을 맺었다."></textarea>
             </label>
 
             <div class="field">
-              <div class="sub-head"><span>AI 동료</span><button type="button" class="link accent" id="comp-add">한 명 더</button></div>
-              <div id="comp-list" class="comp-list"></div>
-              <p class="hint">AI 동료는 사람 파티원이 모두 낸 뒤에 차례로 행동해요.</p>
+              <div class="sub-head"><span>AI 국가</span><button type="button" class="link accent" id="ai-add">하나 더</button></div>
+              <div id="ai-list" class="comp-list"></div>
+              <p class="hint">AI 국가는 사람이 모두 명령을 낸 뒤 차례로 자기 명령을 정해요. 저장하면 지도에 바로 나타나요.</p>
             </div>
 
             <div class="field"><span>모델</span><div class="models" id="model-list"></div></div>
-            <div class="field"><span>장면 길이</span><div class="choice" id="choice-length"></div></div>
+            <div class="field"><span>연대기 길이</span><div class="choice" id="choice-length"></div></div>
             <div class="field"><span>진행자의 고민 정도 <small>깊을수록 느려요</small></span><div class="choice" id="choice-effort"></div></div>
-            <div class="field"><span>다음 장면으로 넘어가는 때</span>
+            <div class="field"><span>다음 턴으로 넘어가는 때</span>
               <div class="choice">
                 <label><input type="radio" name="mode" value="all" /><span>모두 냈을 때</span></label>
                 <label><input type="radio" name="mode" value="host" /><span>방장이 넘길 때</span></label>
               </div>
             </div>
-            <div class="field"><span>사람 인원</span>
-              <div class="choice">
-                <label><input type="radio" name="maxPlayers" value="1" /><span>1</span></label>
-                <label><input type="radio" name="maxPlayers" value="2" /><span>2</span></label>
-                <label><input type="radio" name="maxPlayers" value="3" /><span>3</span></label>
-                <label><input type="radio" name="maxPlayers" value="4" /><span>4</span></label>
-                <label><input type="radio" name="maxPlayers" value="5" /><span>5</span></label>
-              </div>
-            </div>
+            <label class="field"><span>사람 나라 수 <small>최대</small></span>
+              <select name="maxPlayers"></select>
+            </label>
             <label class="field"><span>기억할 분량 <small>줄이면 비용이 줄어요</small></span>
               <select name="historyTurns">
                 <option value="0">처음부터 전부</option>
                 <option value="10">최근 10턴</option>
                 <option value="20">최근 20턴</option>
                 <option value="40">최근 40턴</option>
-                <option value="80">최근 80턴</option>
               </select>
             </label>
             <div class="save-bar" id="save-bar"><button type="submit" class="btn primary block">저장</button></div>
@@ -213,24 +225,77 @@
         </section>
 
         <section data-pane="records" class="pane">
-          <div class="records">
-            <button class="record" id="export-json"><b>파일로 저장</b><small>.json · 나중에 이어서</small></button>
-            <button class="record" id="export-txt"><b>글로 내보내기</b><small>.txt · 읽기용</small></button>
-            <label class="record host-only"><b>저장한 파일 불러오기</b><small>.json</small><input id="import-file" type="file" accept="application/json,.json" /></label>
-            <button class="record danger host-only" id="reset-btn"><b>처음부터 다시</b><small>설정은 그대로</small></button>
+          <div class="invite">
+            <div><small>방 코드</small><b id="invite-code">••••</b></div>
+            <button class="btn sm" id="copy-invite">초대 문구 복사</button>
           </div>
-          <p class="hint">서버가 다시 켜지면 방 기록이 사라질 수 있어요. 대신 이야기는 이 기기에도 저장돼서, 같은 방 코드로 다시 들어오면 방장이 이어서 할 수 있어요.</p>
+          <div class="records">
+            <button class="record" id="export-json"><b>파일로 저장</b><small>.json · 세계와 연대기 전부</small></button>
+            <button class="record" id="export-txt"><b>연대기 내보내기</b><small>.txt · 읽기용</small></button>
+            <label class="record host-only"><b>저장한 파일 불러오기</b><small>.json</small><input id="import-file" type="file" accept="application/json,.json" /></label>
+            <button class="record danger host-only" id="reset-btn"><b>처음부터 다시</b><small>나라들은 건국 당시로</small></button>
+          </div>
+          <h3>참가자</h3>
+          <ul id="people" class="people"></ul>
+          <button class="btn sm" id="profile-btn">내 닉네임 고치기</button>
+          <p class="hint">서버가 다시 켜지면 방 기록이 사라질 수 있어요. 세계는 이 기기에도 저장돼서, 같은 방 코드로 다시 들어오면 방장이 이어서 할 수 있어요.</p>
         </section>
       </aside>
     </div>
     <div class="scrim" id="scrim"></div>
   </div>
 
+  <!-- 건국 -->
+  <dialog id="found-modal" class="modal wide">
+    <form method="dialog" class="modal-in" id="found-form">
+      <h3>나라 세우기</h3>
+      <div class="found-where" id="found-where"></div>
+      <div class="row2">
+        <label class="field"><span>나라 이름</span><input type="text" name="name" maxlength="24" required placeholder="세종" /></label>
+        <label class="field"><span>수도 이름</span><input type="text" name="capital" maxlength="30" placeholder="조치원" /></label>
+      </div>
+      <div class="row3">
+        <label class="field"><span>통치자</span><input type="text" name="ruler" maxlength="30" placeholder="조상호" /></label>
+        <label class="field"><span>종족</span><input type="text" name="race" maxlength="30" list="races" placeholder="인간" /></label>
+        <label class="field"><span>체제</span><input type="text" name="government" maxlength="30" list="governments" placeholder="왕정" /></label>
+      </div>
+      <div class="field"><span>나라 성향 <small>시작 능력치가 달라져요</small></span><div class="choice wrap" id="found-focus"></div></div>
+      <div class="field"><span>지도 색</span><div class="swatches" id="found-colors"></div></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>취소</button>
+        <button type="submit" class="btn primary">건국하기</button>
+      </div>
+    </form>
+  </dialog>
+  <datalist id="races"><option>인간</option><option>엘프</option><option>드워프</option><option>수인</option><option>오크</option><option>용족</option></datalist>
+  <datalist id="governments"><option>왕정</option><option>제정</option><option>공화정</option><option>민주정</option><option>신정</option><option>부족 연맹</option><option>군사 정권</option><option>상인 공화정</option><option>원로회</option></datalist>
+
+  <!-- 나라 고치기 -->
+  <dialog id="nation-modal" class="modal wide">
+    <form method="dialog" class="modal-in" id="nation-form">
+      <h3 id="nation-modal-title">나라 고치기</h3>
+      <div class="row2">
+        <label class="field"><span>나라 이름</span><input type="text" name="name" maxlength="24" /></label>
+        <label class="field"><span>수도</span><input type="text" name="capital" maxlength="30" /></label>
+      </div>
+      <div class="row3">
+        <label class="field"><span>통치자</span><input type="text" name="ruler" maxlength="30" /></label>
+        <label class="field"><span>종족</span><input type="text" name="race" maxlength="30" list="races" /></label>
+        <label class="field"><span>체제</span><input type="text" name="government" maxlength="30" list="governments" /></label>
+      </div>
+      <div class="field"><span>지도 색</span><div class="swatches" id="nation-colors"></div></div>
+      <div id="nation-numbers" class="numbers-edit"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>취소</button>
+        <button type="submit" class="btn primary">저장</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="profile-modal" class="modal">
     <form method="dialog" class="modal-in" id="profile-form">
-      <h3>내 캐릭터</h3>
+      <h3>내 닉네임</h3>
       <label class="field"><span>닉네임</span><input type="text" id="p-name" maxlength="20" /></label>
-      <label class="field"><span>캐릭터 설명</span><textarea id="p-persona" maxlength="600" rows="5"></textarea></label>
       <div class="modal-actions">
         <button type="button" class="btn" data-close>취소</button>
         <button type="submit" class="btn primary">저장</button>
@@ -260,6 +325,7 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
+  <script src="map.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
