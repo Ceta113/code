@@ -173,6 +173,8 @@ fetch("config")
   .then((cfg) => {
     $("access-field").hidden = !cfg.needsAccess;
     $("mock-note").hidden = !cfg.mock;
+    window.__storage = cfg.storage || null;
+    renderStorageNote();
   })
   .catch(() => {});
 
@@ -1781,7 +1783,22 @@ const readAiNations = () =>
     };
   });
 
+function renderStorageNote() {
+  const el = $("storage-note");
+  if (!el) return;
+  const st = window.__storage;
+  if (!st) return (el.hidden = true);
+  el.hidden = false;
+  el.dataset.ok = String(st.ok);
+  el.textContent =
+    st.kind === "none" ? "서버 저장: 꺼져 있어요. 서버가 다시 켜지면 방이 사라져요."
+    : st.ok === false ? "서버 저장: 연결에 실패했어요. 서버가 다시 켜지면 방이 사라질 수 있어요."
+    : st.kind === "upstash" ? "서버 저장: Upstash에 저장되고 있어요."
+    : "서버 저장: 서버 디스크에 저장돼요. 무료 호스팅에서는 재시작 때 지워질 수 있어요.";
+}
+
 function renderSettings() {
+  renderStorageNote();
   if (!state) return;
   buildOptions();
   const host = isHost();

@@ -179,6 +179,20 @@ function newRoom(key) {
 
 const storage = createStorage();
 console.log(storage ? `방 저장소: ${storage.kind === "upstash" ? "Upstash Redis" : `파일 (${storage.dir})`}` : "방 저장소: 없음 (메모리에만)");
+const storageStatus = { kind: storage ? storage.kind : "none", ok: !storage ? null : undefined, error: "" };
+if (storage) {
+  storage
+    .check()
+    .then(() => {
+      storageStatus.ok = true;
+      console.log("방 저장소 연결 확인: 성공");
+    })
+    .catch((err) => {
+      storageStatus.ok = false;
+      storageStatus.error = String(err?.message || err).slice(0, 160);
+      console.error(`방 저장소 연결 확인: 실패 (${storageStatus.error}) — 환경 변수와 Upstash REST 주소/토큰을 확인하세요`);
+    });
+}
 const loading = new Map();
 
 function serializeRoom(room) {
@@ -1969,7 +1983,7 @@ const app = express();
 app.disable("x-powered-by");
 app.use(compression());
 app.get("/healthz", (_req, res) => res.send("ok"));
-app.get("/config", (_req, res) => res.json({ needsAccess: Boolean(ACCESS_PASSWORD), mock: MOCK_AI }));
+app.get("/config", (_req, res) => res.json({ needsAccess: Boolean(ACCESS_PASSWORD), mock: MOCK_AI, storage: { kind: storageStatus.kind, ok: storageStatus.ok } }));
 app.get("/world.json", (req, res) => {
   res.set("ETag", WORLD_ETAG);
   res.set("Cache-Control", "public, max-age=86400");

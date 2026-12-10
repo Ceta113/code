@@ -9,6 +9,9 @@ import zlib from "node:zlib";
 const pack = (obj) => zlib.gzipSync(Buffer.from(JSON.stringify(obj)));
 const unpack = (buf) => JSON.parse(zlib.gunzipSync(buf).toString("utf8"));
 
+// Render 환경 변수 칸에 따옴표나 공백, 줄바꿈이 같이 붙어 들어와도 쓸 수 있게 다듬는다.
+const clean = (v) => String(v ?? "").trim().replace(/^["']+|["']+$/g, "").trim();
+
 function upstash(url, token) {
   const call = async (cmd) => {
     const res = await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(cmd) });
@@ -24,6 +27,13 @@ function upstash(url, token) {
       const v = await call(["GET", `room:${key}`]);
       return v ? unpack(Buffer.from(v, "base64")) : null;
     },
+    // 시작할 때 연결이 되는지 시험 쓰기/읽기/지우기를 해 본다.
+    async check() {
+      await this.save("__check", { ok: 1 });
+      const back = await this.load("__check");
+      await call(["DEL", "room:__check"]);
+      if (!back || back.ok !== 1) throw new Error("저장한 값을 다시 읽지 못했어요");
+    },
   };
 }
 
@@ -38,6 +48,12 @@ function files(dir) {
       await fs.writeFile(tmp, pack(obj));
       await fs.rename(tmp, file(key)); // 쓰다 끊겨도 이전 저장본이 남도록
     },
+    async check() {
+      await this.save("__check", { ok: 1 });
+      const back = await this.load("__check");
+      await fs.rm(file("__check"), { force: true });
+      if (!back || back.ok !== 1) throw new Error("저장한 값을 다시 읽지 못했어요");
+    },
     async load(key) {
       try {
         return unpack(await fs.readFile(file(key)));
@@ -50,7 +66,9 @@ function files(dir) {
 }
 
 export function createStorage(env = process.env) {
-  if (env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN) return upstash(env.UPSTASH_REDIS_REST_URL, env.UPSTASH_REDIS_REST_TOKEN);
+  const url = clean(env.UPSTASH_REDIS_REST_URL).replace(/\/+$/, "");
+  const token = clean(env.UPSTASH_REDIS_REST_TOKEN);
+  if (url && token) return upstash(url, token);
   if (env.DATA_DIR === "off") return null;
   return files(env.DATA_DIR || path.resolve("data"));
 }
