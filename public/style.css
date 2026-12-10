@@ -239,6 +239,7 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.65; }
 .map-legend { position: absolute; left: 16px; top: 16px; z-index: 3; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 70px); pointer-events: none; }
 .map-legend span { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--line-soft); font-size: 12px; font-weight: 600; }
 .map-legend i { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+.map-legend .flag { width: 16px; height: 11px; }
 .found-banner { position: absolute; left: 50%; top: 12px; translate: -50% 0; z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 16px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); text-align: center; box-shadow: var(--shadow); max-width: calc(100% - 24px); }
 .found-banner b { font-size: 14px; }
 .found-banner span { font-size: 12px; opacity: 0.85; }
@@ -632,6 +633,61 @@ label.record { cursor: pointer; }
 .quick { display: flex; flex-wrap: wrap; gap: 4px; }
 .advisor .row { display: flex; gap: 6px; }
 .advisor .row input { flex: 1; }
+
+
+/* ---------- 국기 ---------- */
+.flag { display: inline-block; flex: none; width: 21px; height: 14px; border-radius: 2px; overflow: hidden; background: var(--c); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25); vertical-align: -2px; position: relative; }
+.flag svg { display: block; width: 100%; height: 100%; }
+.flag.tiny { width: 18px; height: 12px; }
+.flag.big { width: 42px; height: 28px; border-radius: 3px; }
+.flag.pending::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent); animation: shimmer 1.2s linear infinite; }
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.ncard h2 { gap: 12px; }
+.flag-edit { display: flex; align-items: center; gap: 8px; }
+.flag-edit input { flex: 1; }
+.map-svg .capflag { pointer-events: none; }
+.map-svg .capframe { fill: none; stroke: var(--map-halo); stroke-width: 1.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
+
+/* ---------- 점령 · 전투 ---------- */
+.map-svg .occ { fill-opacity: 0.85; stroke: none; pointer-events: none; }
+.map-svg .battle .bring { fill: var(--map-halo); stroke: var(--bad); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.map-svg .battle .bx { fill: none; stroke: var(--bad); stroke-width: 2.2px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.map-svg .battle { pointer-events: visiblePainted; cursor: help; }
+.terr-card .occ-note { color: var(--bad); font-weight: 700; }
+.war { display: flex; flex-direction: column; gap: 5px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
+.war .sides { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; }
+.war .sides span { display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.war .sides span.r { justify-content: flex-end; }
+.war .sides b { font-variant-numeric: tabular-nums; color: var(--bad); }
+.wbar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; gap: 2px; }
+.wbar i { display: block; height: 100%; background: var(--c); }
+.wmeta { font-size: 12px; color: var(--muted); }
+
+/* ---------- 특산물 · 건물 · 개발 ---------- */
+.tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.tags span { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+.tags .good { background: var(--accent-soft); color: var(--text); }
+.tags .bld { border: 1px solid var(--line); color: var(--soft); }
+.feat { display: flex; flex-direction: column; gap: 7px; padding: 10px 0 2px; border-top: 1px solid var(--line-soft); }
+.feat small { display: block; font-size: 11px; font-weight: 700; color: var(--faint); margin-bottom: 4px; }
+.devrow { display: flex; align-items: center; gap: 8px; }
+.devrow small { margin: 0; }
+.pips { display: inline-flex; gap: 3px; }
+.pips i { width: 10px; height: 6px; border-radius: 1px; background: var(--raised); }
+.pips i.on { background: var(--accent); }
+.devrow b { font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* ---------- 신문 ---------- */
+.paper { margin-top: 18px; padding: 14px 16px 16px; border: 1px solid var(--line); background: var(--surface); font-family: var(--story); }
+.paper header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; gap: 10px; padding-bottom: 8px; border-bottom: 3px double var(--line); margin-bottom: 12px; }
+.paper .pname { font: 700 26px/1.1 var(--story); letter-spacing: 0.08em; text-align: center; color: var(--text); }
+.paper .pdate { font: 600 11px var(--ui); color: var(--muted); }
+.paper .pdate.r { text-align: right; }
+.paper .lead h4 { margin: 0 0 6px; font: 700 20px/1.35 var(--story); color: var(--text); word-break: keep-all; }
+.paper .lead p { margin: 0; font-size: 14.5px; line-height: 1.75; color: var(--soft); }
+.paper .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px 18px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.paper .cols h5 { margin: 0 0 4px; font: 700 15px/1.4 var(--story); color: var(--text); word-break: keep-all; }
+.paper .cols p { margin: 0; font-size: 13.5px; line-height: 1.7; color: var(--soft); }
 
 /* ---------- 좁은 화면 ---------- */
 @media (max-width: 1000px) {

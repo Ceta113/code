@@ -29,6 +29,13 @@ function h(tag, attrs, ...kids) {
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString("ko-KR");
 const signed = (n) => (n > 0 ? "+" : n < 0 ? "−" : "±") + fmt(Math.abs(n));
 const swatch = (color) => h("i", { class: "sw", "--c": color });
+/** 나라 국기 (없거나 그리는 중이면 색 칸) */
+function flagOf(n, cls = "") {
+  const box = h("span", { class: `flag ${cls}${n?.flagPending ? " pending" : ""}`, "--c": n?.color || "var(--muted)", title: n?.flagPending ? "국기를 그리는 중" : "" });
+  const svg = n?.flag && window.buildFlag ? window.buildFlag(n.flag) : null;
+  if (svg) box.append(svg);
+  return box;
+}
 
 function makeToken() {
   const a = new Uint8Array(16);
@@ -409,13 +416,21 @@ function syncMap() {
   if (hist.on) return renderHistory();
   map.setWorld(state.world.owner, nations(), state.yourNation);
   map.setNear(myFreeFrontier());
+  map.setOccupied(state.world.occupied, nations());
+  map.setBattles(lastBattles());
   const picking = !myNation()?.alive;
   map.setPickMode(picking);
   $("found-banner").hidden = !picking;
   // 범례: 살아 있는 나라들
   const legend = $("map-legend");
-  legend.replaceChildren(...nations().filter((n) => n.alive && n.territories.length).map((n) => h("span", {}, swatch(n.color), n.name)));
+  legend.replaceChildren(...nations().filter((n) => n.alive && n.territories.length).map((n) => h("span", {}, flagOf(n, "tiny"), n.name)));
   if (selectedTerr) renderTerrCard(selectedTerr);
+}
+
+/** 가장 최근 턴의 전투 */
+function lastBattles() {
+  const t = log.filter((e) => e.type === "turn").at(-1);
+  return (t?.changes || []).filter((c) => c.kind === "battle" && c.territory);
 }
 
 /** 내 나라와 맞닿은 주인 없는 땅 */
@@ -491,7 +506,19 @@ function renderTerrCard(id) {
     h("div", { class: "owner" }, owner ? [swatch(owner.color), `「${owner.name}」`, owner.player ? el("small", "hint", owner.player) : owner.ai ? el("small", "hint", "AI") : null] : el("span", "hint", "주인 없는 땅")),
     h("div", {}, `면적 약 ${fmt(t.area)}㎢`),
     owner && owner.capitalTerritory === id ? h("div", {}, `수도 ${owner.capital}`) : null,
+    state.world.occupied[id] ? h("div", { class: "occ-note" }, `「${nationById(state.world.occupied[id])?.name}」 점령 중`) : null,
   );
+  const feat = state.world.terr[id];
+  const featBox =
+    feat && (feat.goods.length || feat.buildings.length || feat.dev)
+      ? h(
+          "div",
+          { class: "feat" },
+          feat.goods.length ? h("div", {}, h("small", {}, "특산물"), h("div", { class: "tags" }, feat.goods.map((g) => h("span", { class: "good" }, g)))) : null,
+          feat.buildings.length ? h("div", {}, h("small", {}, "건물"), h("div", { class: "tags" }, feat.buildings.map((g) => h("span", { class: "bld" }, g)))) : null,
+          h("div", { class: "devrow" }, h("small", {}, "개발"), h("span", { class: "pips" }, Array.from({ length: 10 }, (_, i) => h("i", { class: i < feat.dev ? "on" : "" }))), h("b", {}, feat.dev)),
+        )
+      : null;
   const near = (t.nb || []).map((x) => {
     const o = ownerOf(x);
     return h("button", { type: "button", title: o ? `「${o.name}」` : "주인 없음", onclick: () => { map.select(x); onTerrSelect(x); } }, o ? swatch(o.color) : null, terrName(x));
@@ -501,6 +528,7 @@ function renderTerrCard(id) {
   const parts = [
     h("div", { class: "head" }, h("b", {}, t.name), h("code", {}, t.id), h("button", { class: "btn quiet sm", type: "button", onclick: () => { map.select(null); onTerrSelect(null); } }, "닫기")),
     meta,
+    featBox,
     reach === false ? h("p", { class: "reach" }, "우리 영토와 맞닿지 않은 먼 땅이에요. 원정은 어렵고 비싸요.") : null,
     actions.length ? h("div", { class: "acts-row" }, actions) : null,
     near.length ? h("div", { class: "near-list" }, h("small", {}, "맞닿은 땅"), h("div", { class: "holdings tiny" }, near)) : null,
@@ -619,7 +647,7 @@ $("found-form").addEventListener("submit", (e) => {
     e.preventDefault();
     return toast("나라 이름을 적어 주세요.", true);
   }
-  sendMsg({ t: "nation_found", territory: foundTerr, name: val("name"), capital: val("capital"), ruler: val("ruler"), race: val("race"), government: val("government"), focus: val("focus"), color: val("color") });
+  sendMsg({ t: "nation_found", territory: foundTerr, name: val("name"), capital: val("capital"), ruler: val("ruler"), race: val("race"), government: val("government"), focus: val("focus"), color: val("color"), flag: val("flag") });
   setTimeout(() => { const n = myNation(); if (n) map?.focusOn(n.territories); }, 400);
 });
 
@@ -642,8 +670,16 @@ function openNationEdit(id) {
     for (const [k, label] of [["population", "인구"], ["treasury", "국고"], ["military", "전력"], ["influence", "영향력"]]) box.append(h("label", { class: "field" }, h("span", {}, label), h("input", { type: "text", inputmode: "numeric", "data-num": k, value: n[k] })));
   }
   box.hidden = !isHost();
+  $("nation-flag-preview").replaceChildren(flagOf(n, "big"));
+  $("nation-flag-desc").value = "";
   $("nation-modal").showModal();
 }
+$("nation-flag-btn").onclick = () => {
+  if (!editingNation) return;
+  sendMsg({ t: "flag_make", id: editingNation, description: $("nation-flag-desc").value });
+  toast("AI가 국기를 그리는 중이에요. 잠시 뒤 바뀌어요.");
+  $("nation-modal").close();
+};
 $("nation-form").addEventListener("submit", (e) => {
   const f = e.target;
   const nation = {};
@@ -824,16 +860,25 @@ function nationCard(n, { mine }) {
     { class: "rels" },
     rels.length ? rels.map(([x, r]) => h("div", {}, swatch(x.color), x.name, h("span", { class: `st ${r}` }, REL_KO[r]))) : el("span", "hint", "특별한 외교 관계가 없어요."),
   );
+  const goods = {};
+  for (const t of n.territories) for (const g of state.world.terr[t]?.goods || []) goods[g] = (goods[g] || 0) + 1;
+  const goodsBox = Object.keys(goods).length
+    ? h("div", { class: "tags" }, Object.entries(goods).map(([g, c]) => h("span", { class: "good" }, c > 1 ? `${g} ×${c}` : g)))
+    : el("span", "hint", "아직 알려진 특산물이 없어요. 개척하거나 개발하면 생겨요.");
+  const myWars = (state.world.wars || []).filter((w) => w.a === n.id || w.b === n.id);
   return h(
     "div",
     { class: "ncard" },
     head,
-    h("h2", {}, swatch(n.color), n.name),
+    h("h2", {}, flagOf(n, "big"), h("span", {}, n.name)),
     facts,
     stats,
     nums,
     h("h3", {}, `보유 영토 ${n.territories.length}`),
     holdings,
+    h("h3", {}, "특산물"),
+    goodsBox,
+    myWars.length ? [h("h3", {}, "전쟁"), ...myWars.map((w) => warRow(w))] : null,
     h("h3", {}, "외교"),
     relBox,
     n.ai && n.persona ? [h("h3", {}, "성향"), h("p", { class: "persona-text" }, n.persona)] : null,
@@ -886,14 +931,14 @@ function renderWorldPane() {
     h(
       "tr",
       { class: n.alive ? "" : "dead", onclick: () => { worldView = n.id; renderWorldPane(); } },
-      h("td", {}, h("div", { class: "nm" }, swatch(n.color), n.name, h("small", {}, n.ai ? "AI" : n.player || ""))),
+      h("td", {}, h("div", { class: "nm" }, flagOf(n, "tiny"), n.name, h("small", {}, n.ai ? "AI" : n.player || ""))),
       h("td", {}, n.territories.length),
       h("td", {}, fmt(n.population)),
       h("td", {}, fmt(n.treasury)),
       h("td", {}, fmt(n.military)),
     ),
   );
-  const wars = state.world.relations.filter(([, , r]) => r === "war");
+  const wars = state.world.wars || [];
   pane.replaceChildren(
     ...[
     powerChart(),
@@ -901,7 +946,7 @@ function renderWorldPane() {
     list.length
       ? h("table", { class: "ranks" }, h("thead", {}, h("tr", {}, h("th", {}, "나라"), h("th", {}, "영토"), h("th", {}, "인구"), h("th", {}, "국고"), h("th", {}, "전력"))), h("tbody", {}, rows))
       : el("p", "hint", "아직 세워진 나라가 없어요."),
-    ...(wars.length ? [h("h3", {}, "전쟁 중"), h("div", { class: "rels" }, wars.map(([a, b]) => h("div", {}, swatch(nationById(a)?.color), nationById(a)?.name, " ↔ ", swatch(nationById(b)?.color), nationById(b)?.name, h("span", { class: "st war" }, "전쟁"))))] : []),
+    ...(wars.length ? [h("h3", {}, "전쟁 중"), ...wars.map((w) => warRow(w))] : []),
     ].filter(Boolean),
   );
 }
@@ -947,6 +992,23 @@ $("copy-invite").onclick = async () => {
   }
 };
 
+/** 전쟁 한 줄: 양쪽 국기와 전쟁 점수 막대 (가운데 0, 왼쪽이 선전포고한 나라 우세) */
+function warRow(w) {
+  const a = nationById(w.a);
+  const b = nationById(w.b);
+  if (!a || !b) return null;
+  const pct = 50 + w.score / 2;
+  const occA = Object.entries(state.world.occupied).filter(([t, o]) => o === a.id && state.world.owner[t] === b.id).length;
+  const occB = Object.entries(state.world.occupied).filter(([t, o]) => o === b.id && state.world.owner[t] === a.id).length;
+  return h(
+    "div",
+    { class: "war" },
+    h("div", { class: "sides" }, h("span", {}, flagOf(a, "tiny"), a.name), h("b", {}, `${w.score > 0 ? "+" : ""}${w.score}`), h("span", { class: "r" }, b.name, flagOf(b, "tiny"))),
+    h("div", { class: "wbar" }, h("i", { style: `width:${pct}%`, "--c": a.color }), h("i", { style: `width:${100 - pct}%`, "--c": b.color })),
+    h("div", { class: "wmeta" }, w.goal ? `목표: ${w.goal}` : "목표 미정", ` · 점령 ${occA} : ${occB}`),
+  );
+}
+
 // ============================================================ 연대기
 const feed = $("feed");
 const nearBottom = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160;
@@ -981,7 +1043,7 @@ function actsBlock(inputs, liveComp) {
 
 function ledger(changes) {
   if (!changes?.length) return null;
-  const KIND = { nation: "국력", territory: "영토", relation: "외교", event: "사건" };
+  const KIND = { nation: "국력", territory: "영토", relation: "외교", event: "사건", war: "전쟁", battle: "전투", land: "개발" };
   return h(
     "div",
     { class: "ledger" },
@@ -990,13 +1052,27 @@ function ledger(changes) {
       let v;
       if (c.kind === "nation") v = h("div", { class: "v" }, n ? h("b", {}, `「${n.name}」 `) : null, c.text, c.reason ? h("small", {}, c.reason) : null);
       else if (c.kind === "relation") v = h("div", { class: "v" + (c.status === "war" ? " war" : "") }, c.text);
+      else if (c.kind === "battle" || c.kind === "war") v = h("div", { class: "v" }, h("b", {}, c.text), c.reason ? h("small", {}, c.reason) : null);
       else v = h("div", { class: "v" }, c.text);
       return h("div", {}, h("span", { class: "k" }, KIND[c.kind] || ""), v);
     }),
   );
 }
 
-function sceneBlock({ text, model, n, live, isLast, changes }) {
+/** 이 세계의 신문 1면 */
+function newspaper(news, date) {
+  if (!news?.headlines?.length) return null;
+  const [top, ...rest] = news.headlines;
+  return h(
+    "section",
+    { class: "paper" },
+    h("header", {}, h("span", { class: "pdate" }, date || ""), h("b", { class: "pname" }, news.name), h("span", { class: "pdate r" }, "1면")),
+    h("article", { class: "lead" }, h("h4", {}, top.title), h("p", {}, top.body)),
+    rest.length ? h("div", { class: "cols" }, rest.map((x) => h("article", {}, h("h5", {}, x.title), h("p", {}, x.body)))) : null,
+  );
+}
+
+function sceneBlock({ text, model, n, live, isLast, changes, news, date }) {
   const art = el("article", "scene");
   if (!live && editingN === n) {
     const ta = el("textarea", "story-edit");
@@ -1017,6 +1093,8 @@ function sceneBlock({ text, model, n, live, isLast, changes }) {
   if (!live) {
     const l = ledger(changes);
     if (l) art.append(l);
+    const paper = newspaper(news, date);
+    if (paper) art.append(paper);
     const foot = el("div", "scene-foot");
     if (model) foot.append(el("span", null, modelLabel(model)));
     if (isHost() && !pending) {
@@ -1057,7 +1135,7 @@ function renderFeed(forceStick) {
     } else if (e.type === "turn") {
       inner.append(el("div", "turn", `${e.date || ""} · ${e.n}턴`));
       if (e.inputs?.length) inner.append(actsBlock(e.inputs));
-      inner.append(sceneBlock({ text: e.story, model: e.model, n: e.n, isLast: e === lastTurn, changes: e.changes }));
+      inner.append(sceneBlock({ text: e.story, model: e.model, n: e.n, isLast: e === lastTurn, changes: e.changes, news: e.news, date: e.date }));
     }
   }
   if (pending) {
@@ -1209,7 +1287,7 @@ function renderDiploList(els) {
             return h(
               "button",
               { class: "drow", type: "button", onclick: () => openDiplo(n.id) },
-              swatch(n.color),
+              flagOf(n, "tiny"),
               h("span", { class: "dname" }, h("b", {}, n.name), h("small", {}, last ? (last.treaty ? `${TREATY_KO[last.treaty]} 제안` : last.text).slice(0, 34) : n.ai ? "AI 국가" : n.player || "")),
               rel !== "neutral" ? h("span", { class: `st ${rel}` }, REL_KO[rel]) : null,
               pend ? h("span", { class: "badge" }, "제안") : unread ? h("span", { class: "badge" }, unread) : null,
@@ -1250,7 +1328,7 @@ function renderThread(els) {
   const rel = relationOf(mine.id, n.id);
   els.head.replaceChildren(
     h("button", { class: "link back", type: "button", onclick: () => { diploView = null; renderDiploPane(); } }, "← 목록"),
-    h("div", { class: "tname" }, swatch(n.color), h("b", {}, n.name), h("small", {}, n.ai ? "AI 국가" : n.player || ""), h("span", { class: `st ${rel}` }, REL_KO[rel])),
+    h("div", { class: "tname" }, flagOf(n, "tiny"), h("b", {}, n.name), h("small", {}, n.ai ? "AI 국가" : n.player || ""), h("span", { class: `st ${rel}` }, REL_KO[rel])),
   );
   const items = letters.filter((l) => (l.from === n.id && l.to === mine.id) || (l.to === n.id && l.from === mine.id)).sort((a, b) => a.at - b.at);
   els.msgs.replaceChildren(
@@ -1317,6 +1395,8 @@ function renderHistory() {
     })
     .filter((n) => n.territories.length);
   map.setWorld(snap.owner, list, state.yourNation);
+  map.setOccupied({}, []);
+  map.setBattles([]);
   $("hist-range").max = String(snaps.length - 1);
   $("hist-range").value = String(hist.idx);
   $("hist-label").textContent = snap.label;
@@ -1478,6 +1558,115 @@ function powerChart() {
   if (nations().filter((n) => last[n.id]).length > 8) wrap.append(h("p", { class: "hint" }, "상위 8개국만 그렸어요. 전체 수치는 아래 표에 있어요."));
   return wrap;
 }
+
+// ============================================================ 지도 그림으로 저장
+const svgToImage = (svgText) =>
+  new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml;charset=utf-8" }));
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
+    img.src = url;
+  });
+
+async function exportMapImage() {
+  const src = $("map");
+  if (!map || !src || center.classList.contains("map-hidden")) return toast("지도를 편 뒤에 저장해 주세요.", true);
+  toast("지도를 그림으로 만드는 중…");
+  const rect = src.getBoundingClientRect();
+  const scale = 2;
+  const clone = src.cloneNode(true);
+  // 화면에 적용된 스타일을 그대로 옮겨 적어야 그림 파일에서도 같은 모습이 된다
+  const props = ["fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray", "stroke-linejoin", "stroke-linecap", "opacity", "display", "visibility", "font-size", "font-weight", "font-family", "letter-spacing", "paint-order", "text-anchor", "dominant-baseline", "vector-effect"];
+  const from = [src, ...src.querySelectorAll("*")];
+  const to = [clone, ...clone.querySelectorAll("*")];
+  for (let i = 0; i < from.length; i++) {
+    const cs = getComputedStyle(from[i]);
+    to[i].setAttribute("style", props.map((p) => `${p}:${cs.getPropertyValue(p)}`).join(";"));
+  }
+  clone.querySelectorAll(".hov, .m-sel > *").forEach((n) => n.remove());
+  const hatch = document.getElementById("hatch")?.cloneNode(true);
+  if (hatch) {
+    hatch.querySelectorAll("*").forEach((n) => n.setAttribute("style", `stroke:${getComputedStyle(document.body).getPropertyValue("--accent")}`));
+    clone.querySelector("defs")?.append(hatch);
+  }
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("width", rect.width * scale);
+  clone.setAttribute("height", rect.height * scale);
+  let mapImg;
+  try {
+    mapImg = await svgToImage(new XMLSerializer().serializeToString(clone));
+  } catch {
+    return toast("지도를 그림으로 바꾸지 못했어요.", true);
+  }
+  const css = getComputedStyle(document.body);
+  const color = (v) => css.getPropertyValue(v).trim();
+  const list = (hist.on ? [] : nations()).filter((n) => n.alive && n.territories.length);
+  const W = rect.width * scale;
+  const head = 92;
+  const legendRows = Math.ceil(list.length / 4);
+  const foot = list.length ? 30 + legendRows * 44 : 20;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = head + rect.height * scale + foot;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = color("--bg");
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = color("--text");
+  ctx.font = `800 36px "Pretendard Variable", Pretendard, sans-serif`;
+  ctx.fillText(state?.settings.title || "파티챗", 32, 54);
+  ctx.fillStyle = color("--muted");
+  ctx.font = `600 22px "Pretendard Variable", Pretendard, sans-serif`;
+  ctx.fillText(hist.on ? $("hist-label").textContent : `${state?.date || ""} · ${state?.turn || ""}턴`, 32, 80);
+  ctx.textAlign = "right";
+  ctx.fillText("파티챗", W - 32, 54);
+  ctx.textAlign = "left";
+  ctx.drawImage(mapImg, 0, head, W, rect.height * scale);
+  // 범례: 국기와 나라 이름
+  const colW = (W - 64) / 4;
+  for (let i = 0; i < list.length; i++) {
+    const n = list[i];
+    const x = 32 + (i % 4) * colW;
+    const y = head + rect.height * scale + 24 + Math.floor(i / 4) * 44;
+    const flag = n.flag && window.buildFlag(n.flag);
+    let drawn = false;
+    if (flag) {
+      flag.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      flag.setAttribute("width", 60);
+      flag.setAttribute("height", 40);
+      try {
+        ctx.drawImage(await svgToImage(new XMLSerializer().serializeToString(flag)), x, y, 42, 28);
+        drawn = true;
+      } catch {}
+    }
+    if (!drawn) {
+      ctx.fillStyle = n.color;
+      ctx.fillRect(x, y, 42, 28);
+    }
+    ctx.strokeStyle = color("--line");
+    ctx.strokeRect(x + 0.5, y + 0.5, 41, 27);
+    ctx.fillStyle = color("--text");
+    ctx.font = `700 22px "Pretendard Variable", Pretendard, sans-serif`;
+    ctx.fillText(n.name, x + 54, y + 21);
+    ctx.fillStyle = color("--muted");
+    ctx.font = `500 18px "Pretendard Variable", Pretendard, sans-serif`;
+    ctx.fillText(`영토 ${n.territories.length}`, x + 54 + ctx.measureText(n.name).width + 60, y + 21);
+  }
+  canvas.toBlob((blob) => {
+    if (!blob) return toast("그림 파일을 만들지 못했어요.", true);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(state?.settings.title || "파티챗").replace(/[\\/:*?"<>|]/g, "_")}-${(state?.date || "").replace(/\s/g, "")}.png`;
+    document.body.append(a);
+    a.click();
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(a.href);
+    }, 2000);
+    toast("지도를 그림으로 저장했어요.");
+  }, "image/png");
+}
+$("export-map").onclick = exportMapImage;
 
 // ============================================================ 옆 칸
 const app = $("app");
@@ -1747,6 +1936,8 @@ const COMMANDS = [
   { name: "지도", alias: ["map"], desc: "지도를 접거나 펴요", run: () => toggleMap() },
   { name: "나라", alias: ["nation", "국가"], desc: "우리나라 정보를 열어요", run: () => openSide("nation") },
   { name: "세계", alias: ["world", "순위"], desc: "세계 순위와 국력 그래프를 열어요", run: () => openSide("world") },
+  { name: "국기", alias: ["flag"], arg: "모습", desc: "우리 국기를 AI가 다시 그려요 (비우면 알아서)", run: (a) => { const n = myNation(); if (!n) return toast("먼저 나라를 세워 주세요.", true); sendMsg({ t: "flag_make", id: n.id, description: a }); toast("AI가 국기를 그리는 중이에요."); } },
+  { name: "지도저장", alias: ["mapshot", "지도그림"], desc: "지금 지도를 그림 파일로 저장해요", run: () => exportMapImage() },
   { name: "외교", alias: ["diplo", "서신"], desc: "서신과 조약 제안을 열어요", run: () => openSide("diplo") },
   { name: "연표", alias: ["history", "역사"], desc: "지난 턴들의 지도를 되감아 봐요", run: () => (hist.on ? closeHistory() : openHistory()) },
   { name: "재상", alias: ["advisor", "조언"], arg: "질문", need: true, desc: "나만 보는 재상에게 조언을 구해요", run: (a) => { openSide("nation"); askAdvisor(a); } },

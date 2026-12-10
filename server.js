@@ -8,6 +8,7 @@ import compression from "compression";
 import { WebSocketServer } from "ws";
 import Anthropic from "@anthropic-ai/sdk";
 import { buildWorld, borderPath } from "./world/build.js";
+import { createStorage } from "./storage.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -146,38 +147,136 @@ const rooms = new Map();
 const roomKeyOf = (password) => crypto.createHash("sha256").update("party-chat:" + password).digest("hex");
 
 function emptyWorld() {
-  return { nations: {}, owner: {}, relations: {} };
+  // wars: 전쟁 (키 "a|b"), occupied: 점령지 { 영토: 점령한 나라 }, terr: 영토별 특산물·건물·개발도, paper: 이 세계 신문 이름
+  return { nations: {}, owner: {}, relations: {}, wars: {}, occupied: {}, terr: {}, paper: "" };
+}
+/** 예전 저장본에 없는 칸을 채운다 */
+function ensureWorld(w) {
+  for (const [k, v] of Object.entries(emptyWorld())) if (w[k] === undefined) w[k] = v;
+  return w;
+}
+const terrFeat = (room, tid) => room.world.terr[tid] || (room.world.terr[tid] = { goods: [], buildings: [], dev: 0 });
+
+function newRoom(key) {
+  return {
+    key,
+    hostId: null,
+    settings: deepCopy(DEFAULT_SETTINGS),
+    world: emptyWorld(),
+    members: new Map(),
+    log: [],
+    generating: null,
+    banned: new Set(),
+    emptySince: null,
+    ooc: [],
+    letters: [], // 나라끼리 주고받는 서신과 조약 제안 (보낸 나라와 받은 나라만 본다)
+    pastNations: {}, // 기기(토큰)별로 맡았던 나라 — 다시 들어오면 돌려준다
+    fresh: true,
+  };
 }
 
-function getOrCreateRoom(password) {
-  const key = roomKeyOf(password);
-  let room = rooms.get(key);
-  if (!room) {
-    room = {
-      key,
-      hostId: null,
-      settings: deepCopy(DEFAULT_SETTINGS),
-      world: emptyWorld(),
-      members: new Map(),
-      log: [],
-      generating: null,
-      banned: new Set(),
-      emptySince: null,
-      ooc: [],
-      letters: [], // 나라끼리 주고받는 서신과 조약 제안 (보낸 나라와 받은 나라만 본다)
-      fresh: true,
-    };
-    rooms.set(key, room);
-  }
+// ---------------------------------------------------------------- 저장 (서버가 다시 켜져도 남게)
+
+const storage = createStorage();
+console.log(storage ? `방 저장소: ${storage.kind === "upstash" ? "Upstash Redis" : `파일 (${storage.dir})`}` : "방 저장소: 없음 (메모리에만)");
+const loading = new Map();
+
+function serializeRoom(room) {
+  const past = { ...room.pastNations };
+  for (const m of room.members.values()) if (m.nationId) past[m.token] = m.nationId;
+  const turns = room.log.filter((e) => e.type === "turn");
+  const keepBefore = new Set(turns.slice(-3)); // 되돌리기용 이전 상태는 최근 3턴만 저장
+  return {
+    v: 1,
+    savedAt: Date.now(),
+    settings: room.settings,
+    world: room.world,
+    log: room.log.map((e) => (e.before && !keepBefore.has(e) ? { ...e, before: null } : e)),
+    letters: room.letters,
+    ooc: room.ooc.slice(-50),
+    banned: [...room.banned],
+    pastNations: past,
+  };
+}
+
+function restoreRoom(key, data) {
+  const room = newRoom(key);
+  room.settings = { ...deepCopy(DEFAULT_SETTINGS), ...(data.settings || {}) };
+  room.world = ensureWorld(data.world || emptyWorld());
+  room.log = Array.isArray(data.log) ? data.log : [];
+  room.letters = Array.isArray(data.letters) ? data.letters : [];
+  room.ooc = Array.isArray(data.ooc) ? data.ooc : [];
+  room.banned = new Set(Array.isArray(data.banned) ? data.banned : []);
+  room.pastNations = data.pastNations || {};
+  room.fresh = false;
+  room.emptySince = Date.now();
   return room;
 }
 
-setInterval(() => {
+async function saveRoom(room) {
+  if (!storage) return;
+  clearTimeout(room.saveTimer);
+  room.dirty = false;
+  try {
+    await storage.save(room.key, serializeRoom(room));
+  } catch (err) {
+    room.dirty = true;
+    console.error("[저장 실패]", err.message);
+  }
+}
+function markDirty(room) {
+  if (!storage) return;
+  room.dirty = true;
+  clearTimeout(room.saveTimer);
+  room.saveTimer = setTimeout(() => saveRoom(room), 1500);
+}
+
+async function getOrCreateRoom(password) {
+  const key = roomKeyOf(password);
+  if (rooms.has(key)) return rooms.get(key);
+  if (loading.has(key)) return loading.get(key);
+  const p = (async () => {
+    let room = null;
+    if (storage) {
+      try {
+        const data = await storage.load(key);
+        if (data) room = restoreRoom(key, data);
+      } catch (err) {
+        console.error("[불러오기 실패]", err.message);
+      }
+    }
+    room ||= newRoom(key);
+    rooms.set(key, room);
+    return room;
+  })();
+  loading.set(key, p);
+  try {
+    return await p;
+  } finally {
+    loading.delete(key);
+  }
+}
+
+setInterval(async () => {
   const now = Date.now();
   for (const [key, room] of rooms) {
-    if (room.members.size === 0 && room.emptySince && now - room.emptySince > EMPTY_ROOM_TTL_MS) rooms.delete(key);
+    if (room.members.size === 0 && room.emptySince && now - room.emptySince > EMPTY_ROOM_TTL_MS && !room.generating) {
+      if (room.dirty) await saveRoom(room);
+      rooms.delete(key);
+    }
   }
 }, 10 * 60 * 1000).unref();
+
+// 서버가 내려가기 전에(Render가 잠들 때 등) 바뀐 방을 모두 저장한다
+let shuttingDown = false;
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    await Promise.all([...rooms.values()].filter((r) => r.dirty).map(saveRoom));
+    process.exit(0);
+  });
+}
 
 const turnCount = (room) => room.log.filter((e) => e.type === "turn").length;
 const connectedMembers = (room) => [...room.members.values()].filter((m) => m.connected);
@@ -252,6 +351,7 @@ function syncAiNations(room) {
     let start = a.start && TERR.has(a.start) && !room.world.owner[a.start] ? a.start : randomFreeTerritory(room);
     if (start) n.capital = terrName(start);
     placeNation(room, n, start);
+    setTimeout(() => makeFlag(room, n), 0);
   }
 }
 
@@ -263,6 +363,7 @@ function nationView(room, n) {
   return {
     id: n.id, name: n.name, ruler: n.ruler, race: n.race, government: n.government, capital: n.capital,
     color: n.color, focus: n.focus, ai: n.ai, persona: n.ai ? n.persona : undefined, alive: n.alive,
+    flag: n.flag || "", flagPending: FLAG_JOBS.has(n.id),
     stats: n.stats, population: n.population, treasury: n.treasury, military: n.military, influence: n.influence,
     territories: terr, capitalTerritory: n.start?.territory && terr.includes(n.start.territory) ? n.start.territory : terr[0] || null,
     player: player ? player.name : null,
@@ -289,6 +390,10 @@ function publicState(room, viewer) {
       nations: nationsOf(room).map((n) => nationView(room, n)),
       owner: room.world.owner,
       relations: Object.entries(room.world.relations).map(([k, v]) => [...k.split("|"), v]),
+      wars: Object.values(room.world.wars),
+      occupied: room.world.occupied,
+      terr: room.world.terr,
+      paper: room.world.paper,
     },
     yourDraft: viewer.draft,
     options: {
@@ -337,8 +442,12 @@ function pushBorders(room, force) {
 const pushState = (room) => {
   room.members.forEach((m) => send(m.ws, publicState(room, m)));
   pushBorders(room);
+  markDirty(room);
 };
-const pushLog = (room) => broadcast(room, { t: "log", log: room.log.map(({ before, ...e }) => e) });
+const pushLog = (room) => {
+  broadcast(room, { t: "log", log: room.log.map(({ before, ...e }) => e) });
+  markDirty(room);
+};
 const notice = (room, text, kind = "info") => broadcast(room, { t: "notice", text, kind });
 
 function systemChat(room, text) {
@@ -371,7 +480,13 @@ function removeMember(room, member, reason) {
 function economyOf(room, n) {
   const u = UNITS[room.settings.unit].months / 12;
   const growthYear = 0.003 + (n.stats.internal + n.stats.economy) / 40000;
-  const incomeYear = n.stats.economy * 12 + n.population / 100 + n.influence * 5;
+  let landYear = 0;
+  for (const t of territoriesOf(room, n.id)) {
+    if (room.world.occupied[t]) continue; // 점령당한 땅은 세금이 안 들어온다
+    const f = room.world.terr[t];
+    if (f) landYear += f.dev * 30 + f.goods.length * 15 + f.buildings.length * 10;
+  }
+  const incomeYear = n.stats.economy * 12 + n.population / 100 + n.influence * 5 + landYear;
   const upkeepYear = n.military * 6;
   return {
     growth: Math.round(growthYear * 1000) / 10, // 연 %
@@ -397,10 +512,21 @@ function nationLine(room, n) {
   return [
     `- id=${n.id} 「${n.name}」 (${who})${n.alive ? "" : " [멸망]"} 통치자 ${n.ruler || "?"} / 종족 ${n.race || "?"} / 체제 ${n.government || "?"} / 수도 ${n.capital || "?"}`,
     `  ${stats} · 인구 ${n.population} · 국고 ${n.treasury} · 전력 ${n.military} · 영향력 ${n.influence}`,
-    `  영토(${terr.length}): ${terr.map((t) => `${t} ${terrName(t)}`).join(", ") || "없음"}`,
+    `  영토(${terr.length}): ${terr.map((t) => terrLine(room, t)).join(", ") || "없음"}`,
     `  맞닿은 땅: ${frontier(room, n.id).map((t) => `${t} ${terrName(t)}(${room.world.nations[room.world.owner[t]]?.name || "주인 없음"})`).join(", ") || "없음"}`,
     n.ai && n.persona ? `  성향: ${n.persona}` : "",
   ].filter(Boolean).join("\n");
+}
+
+/** "KOR 한국{특산: 시금치 | 건물: 성채 | 개발 2}(「B」 점령 중)" */
+function terrLine(room, t) {
+  const f = room.world.terr[t];
+  const bits = [];
+  if (f?.goods.length) bits.push(`특산: ${f.goods.join("·")}`);
+  if (f?.buildings.length) bits.push(`건물: ${f.buildings.join("·")}`);
+  if (f?.dev) bits.push(`개발 ${f.dev}`);
+  const occ = room.world.occupied[t];
+  return `${t} ${terrName(t)}${bits.length ? `{${bits.join(" | ")}}` : ""}${occ ? `(「${room.world.nations[occ]?.name}」 점령 중)` : ""}`;
 }
 
 /** 나라 영토와 맞닿았지만 내 것이 아닌 땅 */
@@ -424,7 +550,23 @@ function worldSnapshot(room) {
     `[현재] ${dateLabel(s, t)} (${t + 1}턴, 한 턴 = ${UNITS[s.unit].label})`,
     `[국가 현황]\n${aliveNations(room).map((n) => nationLine(room, n)).join("\n") || "(아직 세워진 나라 없음)"}`,
     `[외교 관계] ${rel.length ? rel.join(" / ") : "특별한 관계 없음 (모두 중립)"}`,
-  ].join("\n");
+    warsText(room),
+    room.world.paper ? `[신문] 이 세계의 신문 이름: ${room.world.paper}` : "",
+  ].filter(Boolean).join("\n");
+}
+
+function warsText(room) {
+  const W = room.world;
+  const lines = Object.values(W.wars).map((w) => {
+    const a = W.nations[w.a];
+    const b = W.nations[w.b];
+    if (!a || !b) return "";
+    const occA = Object.keys(W.occupied).filter((t) => W.occupied[t] === a.id && W.owner[t] === b.id);
+    const occB = Object.keys(W.occupied).filter((t) => W.occupied[t] === b.id && W.owner[t] === a.id);
+    const lead = w.score > 0 ? `「${a.name}」 우세` : w.score < 0 ? `「${b.name}」 우세` : "팽팽함";
+    return `- 「${a.name}」(id=${a.id}, 선전포고) vs 「${b.name}」(id=${b.id}): 전쟁 점수 ${w.score > 0 ? "+" : ""}${w.score} (${lead})${w.goal ? ` · 목표: ${w.goal}` : ""}${occA.length ? ` · 「${a.name}」 점령: ${occA.map((t) => `${t} ${terrName(t)}`).join(", ")}` : ""}${occB.length ? ` · 「${b.name}」 점령: ${occB.map((t) => `${t} ${terrName(t)}`).join(", ")}` : ""}`;
+  });
+  return lines.filter(Boolean).length ? `[전쟁]\n${lines.filter(Boolean).join("\n")}` : "";
 }
 
 function formatOrders(inputs) {
@@ -455,6 +597,9 @@ function buildNarratorSystem(room) {
       "- 영토는 각 나라의 '맞닿은 땅'(육지로 붙어 있거나 짧은 바닷길로 이어진 곳)으로만 넓힐 수 있습니다. 맞닿지 않은 먼 땅은 한 턴에 얻을 수 없고, 원정은 국고와 전력을 크게 쓰며 기술이 높아야 합니다.",
       "- 외교 관계(동맹, 불가침 조약, 교역 협정, 평화 조약, 전쟁)를 존중하세요. 조약을 깨면 영향력과 외교가 떨어지고 주변국이 경계합니다. 교역 협정을 맺은 나라는 경제와 국고가 조금씩 늘어납니다.",
       "- 명령에 [주사위 …] 결과가 있으면 그 수치를 판정에 반영하세요. 최댓값에 가까울수록 크게 성공합니다.",
+      "- 전쟁: 전쟁 중인 나라끼리는 전투가 벌어지고 상대 땅을 점령할 수 있습니다. 승패는 전력, 국방, 기술, 지형, 보급, 사기, 동맹을 따져 당신이 판단하세요. 점령한 땅은 바로 내 것이 되지 않고, 보통 평화 조약을 맺을 때 넘겨받습니다(전쟁 점수가 높을수록 많이). 전쟁이 길어지면 양쪽 모두 국고와 내치가 줄어듭니다.",
+      "- 영토의 특산물과 건물에는 정해진 목록이 없습니다. 땅의 지리와 역사, 플레이어의 명령, 세계관에 맞게 무엇이든 자유롭게 정하세요(예: 시금치, 비단, 용의 비늘, 철광, 성채, 등대, 마법 학회). 처음 이야기에 나오는 영토에는 그 땅다운 특산물을 1~2개 붙여 주세요. 개발도(0~10)는 개간·도로·건설로 오르고 전쟁·재해로 내려갑니다.",
+      "- 매 턴 이 세계의 신문 1면을 함께 만듭니다. 신문 이름은 아직 없다면 시대와 세계관에 어울리게 새로 짓고, 있으면 그대로 씁니다.",
       "- 플레이어 나라의 통치자가 하지 않은 결정을 대신 내리지 마세요. 다른 나라, 백성, 귀족, 이민족, 자연재해, 우연한 사건으로 세계를 움직이세요.",
       "- 각 나라에 비중을 고르게 주고, 나라 이름은 「」로 감싸 쓰세요.",
       `- 분량은 공백 포함 약 ${length.chars}자 안팎. 방장이 다른 문체를 정하지 않았다면 한국어 연대기·소설체로 씁니다.`,
@@ -467,6 +612,11 @@ function buildNarratorSystem(room) {
       "- territory_changes: 주인이 바뀐 영토만. new_owner는 나라 id, 또는 주인이 없어지면 none.",
       "- relation_changes: 전쟁 선포, 동맹, 평화 조약 등 관계가 바뀐 경우만.",
       "- events: 연대기에 남길 이번 턴의 큰 사건 한 줄씩, 최대 3개.",
+      "- territory_updates: 특산물·건물이 생기거나 없어지거나 개발도가 바뀐 영토만. development는 증감량(보통 −2~+2).",
+      "- war_updates: 전쟁 중인 쌍마다 이번 턴 전쟁 점수 변화(attacker 쪽에서 본 값, 한 턴 보통 ±5~30)와 전쟁 목표(바뀌지 않았으면 빈 문자열).",
+      "- battles: 이번 턴 벌어진 전투. 양쪽 전력 손실은 서버가 전력에서 자동으로 빼니 nation_changes에 또 넣지 마세요.",
+      "- occupations: 점령되거나 탈환된 영토. occupier는 점령한 나라 id, 되찾았으면 none. 전쟁 중인 상대의 땅만 점령할 수 있습니다.",
+      "- newspaper: 신문 이름과 1면 머리기사 2~3개(제목과 두세 문장의 기사).",
     ].join("\n"),
   ].join("\n\n");
 }
@@ -528,13 +678,13 @@ function historyMessages(room, limit) {
 const intProp = { type: "integer" };
 const WORLD_TOOL = {
   name: "apply_world_changes",
-  description: "이번 턴 장면의 결과를 게임 상태(능력치, 영토, 외교 관계)에 반영한다. 장면을 다 쓴 뒤 정확히 한 번 호출한다.",
+  description: "이번 턴 장면의 결과를 게임 상태(능력치, 영토, 외교 관계, 전쟁, 영토 특산물·건물, 신문)에 반영한다. 장면을 다 쓴 뒤 정확히 한 번 호출한다.",
   strict: true,
   eager_input_streaming: true,
   input_schema: {
     type: "object",
     additionalProperties: false,
-    required: ["nation_changes", "territory_changes", "relation_changes", "events"],
+    required: ["nation_changes", "territory_changes", "relation_changes", "events", "territory_updates", "war_updates", "battles", "occupations", "newspaper"],
     properties: {
       nation_changes: {
         type: "array",
@@ -577,15 +727,78 @@ const WORLD_TOOL = {
         },
       },
       events: { type: "array", items: { type: "string" } },
+      territory_updates: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["territory_id", "add_goods", "remove_goods", "add_buildings", "remove_buildings", "development"],
+          properties: {
+            territory_id: { type: "string" },
+            add_goods: { type: "array", items: { type: "string" } },
+            remove_goods: { type: "array", items: { type: "string" } },
+            add_buildings: { type: "array", items: { type: "string" } },
+            remove_buildings: { type: "array", items: { type: "string" } },
+            development: intProp,
+          },
+        },
+      },
+      war_updates: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["attacker", "defender", "score_change", "goal"],
+          properties: { attacker: { type: "string" }, defender: { type: "string" }, score_change: intProp, goal: { type: "string" } },
+        },
+      },
+      battles: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["name", "territory_id", "attacker", "defender", "winner", "attacker_losses", "defender_losses"],
+          properties: {
+            name: { type: "string", description: "전투 이름 (예: 만주 평원 전투)" },
+            territory_id: { type: "string" },
+            attacker: { type: "string" },
+            defender: { type: "string" },
+            winner: { type: "string", description: "이긴 나라 id, 승부가 안 났으면 none" },
+            attacker_losses: intProp,
+            defender_losses: intProp,
+          },
+        },
+      },
+      occupations: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["territory_id", "occupier"],
+          properties: { territory_id: { type: "string" }, occupier: { type: "string" } },
+        },
+      },
+      newspaper: {
+        type: "object",
+        additionalProperties: false,
+        required: ["name", "headlines"],
+        properties: {
+          name: { type: "string" },
+          headlines: {
+            type: "array",
+            items: { type: "object", additionalProperties: false, required: ["title", "body"], properties: { title: { type: "string" }, body: { type: "string" } } },
+          },
+        },
+      },
     },
   },
 };
 
-/** 도구 입력을 검증해 세계에 반영하고, 사람이 읽을 변화 목록을 돌려준다 */
+/** 도구 입력을 검증해 세계에 반영하고, 사람이 읽을 변화 목록과 신문을 돌려준다 */
 function applyWorldChanges(room, input) {
   const changes = [];
   const W = room.world;
-  if (!input || typeof input !== "object") return changes;
+  if (!input || typeof input !== "object") return { changes, news: null };
   const arr = (v) => (Array.isArray(v) ? v : []);
 
   for (const c of arr(input.nation_changes).slice(0, 20)) {
@@ -622,6 +835,7 @@ function applyWorldChanges(room, input) {
     if ((from?.id || null) === (to?.id || null)) continue;
     if (to) W.owner[tid] = to.id;
     else delete W.owner[tid];
+    delete W.occupied[tid]; // 넘겨받으면 점령 상태는 끝난다
     changes.push({ kind: "territory", territory: tid, from: from?.id || null, to: to?.id || null, text: `${terrName(tid)}: ${from ? `「${from.name}」` : "주인 없음"} → ${to ? `「${to.name}」` : "주인 없음"}` });
   }
 
@@ -630,10 +844,98 @@ function applyWorldChanges(room, input) {
     const b = W.nations[c?.nation_b];
     if (!a || !b || a.id === b.id || !RELATIONS[c.status]) continue;
     const key = relKey(a.id, b.id);
-    if ((W.relations[key] || "neutral") === c.status) continue;
+    const prev = W.relations[key] || "neutral";
+    if (prev === c.status) continue;
     if (c.status === "neutral") delete W.relations[key];
     else W.relations[key] = c.status;
+    if (c.status === "war" && !W.wars[key]) W.wars[key] = { a: a.id, b: b.id, score: 0, goal: "", since: turnCount(room) + 1 };
+    if (prev === "war" && c.status !== "war") endWar(room, a.id, b.id);
     changes.push({ kind: "relation", status: c.status, text: `「${a.name}」 ↔ 「${b.name}」 ${RELATIONS[c.status]}` });
+  }
+
+  // 전쟁 점수
+  for (const c of arr(input.war_updates).slice(0, 10)) {
+    const w = W.wars[relKey(String(c?.attacker), String(c?.defender))];
+    if (!w) continue;
+    const d = clampInt(c.score_change, -50, 50, 0);
+    const before = w.score;
+    w.score = clampInt(w.score + (w.a === c.attacker ? d : -d), -100, 100, w.score);
+    const goal = oneLine(c.goal, 80);
+    if (goal) w.goal = goal;
+    if (w.score !== before) changes.push({ kind: "war", text: `「${W.nations[w.a]?.name}」 vs 「${W.nations[w.b]?.name}」 전쟁 점수 ${w.score > 0 ? "+" : ""}${w.score}`, reason: goal ? `목표: ${goal}` : "" });
+  }
+
+  // 전투
+  for (const c of arr(input.battles).slice(0, 8)) {
+    const a = W.nations[c?.attacker];
+    const b = W.nations[c?.defender];
+    const tid = String(c?.territory_id || "").toUpperCase();
+    if (!a || !b || a.id === b.id || !TERR.has(tid)) continue;
+    const la = clampInt(c.attacker_losses, 0, a.military, 0);
+    const lb = clampInt(c.defender_losses, 0, b.military, 0);
+    a.military -= la;
+    b.military -= lb;
+    const winner = W.nations[c.winner];
+    changes.push({
+      kind: "battle",
+      territory: tid,
+      winner: winner?.id || null,
+      text: `${oneLine(c.name, 40) || `${terrName(tid)} 전투`}: ${winner ? `「${winner.name}」 승리` : "승부 없음"}`,
+      reason: `손실 「${a.name}」 −${fmt(la)} · 「${b.name}」 −${fmt(lb)}`,
+    });
+  }
+
+  // 점령과 탈환
+  for (const c of arr(input.occupations).slice(0, 15)) {
+    const tid = String(c?.territory_id || "").toUpperCase();
+    const owner = W.owner[tid];
+    if (!TERR.has(tid) || !owner) continue;
+    if (c.occupier === "none" || c.occupier === owner) {
+      if (W.occupied[tid]) {
+        delete W.occupied[tid];
+        changes.push({ kind: "war", text: `${terrName(tid)}: 「${W.nations[owner]?.name}」이(가) 되찾음` });
+      }
+      continue;
+    }
+    const occ = W.nations[c.occupier];
+    if (!occ?.alive || W.relations[relKey(occ.id, owner)] !== "war" || W.occupied[tid] === occ.id) continue;
+    W.occupied[tid] = occ.id;
+    changes.push({ kind: "war", text: `${terrName(tid)}: 「${occ.name}」이(가) 점령` });
+  }
+
+  // 영토 특산물 · 건물 · 개발도 (정해진 목록 없이 진행자가 자유롭게)
+  for (const c of arr(input.territory_updates).slice(0, 20)) {
+    const tid = String(c?.territory_id || "").toUpperCase();
+    if (!TERR.has(tid)) continue;
+    const f = terrFeat(room, tid);
+    const parts = [];
+    const edit = (list, add, remove, max, label) => {
+      for (const x of arr(remove).map((v) => oneLine(v, 16)).filter(Boolean)) {
+        const i = list.indexOf(x);
+        if (i >= 0) { list.splice(i, 1); parts.push(`${label} −${x}`); }
+      }
+      for (const x of arr(add).map((v) => oneLine(v, 16)).filter(Boolean)) {
+        if (list.includes(x) || list.length >= max) continue;
+        list.push(x);
+        parts.push(`${label} +${x}`);
+      }
+    };
+    edit(f.goods, c.add_goods, c.remove_goods, 6, "특산물");
+    edit(f.buildings, c.add_buildings, c.remove_buildings, 8, "건물");
+    const d = clampInt(c.development, -3, 3, 0);
+    const dev = clampInt(f.dev + d, 0, 10, f.dev);
+    if (dev !== f.dev) { parts.push(`개발 ${dev > f.dev ? "+" : "−"}${Math.abs(dev - f.dev)}`); f.dev = dev; }
+    if (parts.length) changes.push({ kind: "land", territory: tid, text: `${terrName(tid)} — ${parts.join(" · ")}` });
+  }
+
+  // 신문
+  let news = null;
+  const np = input.newspaper;
+  if (np && typeof np === "object") {
+    const name = oneLine(np.name, 20) || W.paper || "세계 신문";
+    if (!W.paper) W.paper = name;
+    const headlines = arr(np.headlines).slice(0, 4).map((x) => ({ title: oneLine(x?.title, 60), body: clip(x?.body, 300).trim() })).filter((x) => x.title);
+    if (headlines.length) news = { name: W.paper, headlines };
   }
 
   for (const e of arr(input.events).slice(0, 3)) {
@@ -647,9 +949,21 @@ function applyWorldChanges(room, input) {
       n.alive = false;
       changes.push({ kind: "event", text: `「${n.name}」이(가) 마지막 영토를 잃고 멸망했다.` });
       for (const k of Object.keys(W.relations)) if (k.split("|").includes(n.id)) delete W.relations[k];
+      for (const k of Object.keys(W.wars)) if (k.split("|").includes(n.id)) delete W.wars[k];
+      for (const t of Object.keys(W.occupied)) if (W.occupied[t] === n.id) delete W.occupied[t];
     }
   }
-  return changes;
+  return { changes, news };
+}
+
+/** 전쟁이 끝나면 두 나라 사이의 점령은 풀린다 (땅을 넘겨받으려면 territory_changes) */
+function endWar(room, a, b) {
+  const W = room.world;
+  delete W.wars[relKey(a, b)];
+  for (const [t, occ] of Object.entries(W.occupied)) {
+    const owner = W.owner[t];
+    if ((occ === a && owner === b) || (occ === b && owner === a)) delete W.occupied[t];
+  }
 }
 
 // ---------------------------------------------------------------- AI 호출
@@ -674,7 +988,28 @@ function mockTool(room, inputs) {
     const m = /\(([A-Z]{3}(?:-[A-Z]{1,3})?)\)/.exec(i.text || "");
     if (m && TERR.has(m[1]) && !room.world.owner[m[1]]) territory_changes.push({ territory_id: m[1], new_owner: i.nation });
   }
-  return { nation_changes, territory_changes, relation_changes: [], events: ["테스트 모드의 한 해가 지나갔다."] };
+  const territory_updates = territory_changes.map((c) => ({ territory_id: c.territory_id, add_goods: ["시금치"], remove_goods: [], add_buildings: ["개척촌"], remove_buildings: [], development: 1 }));
+  // 테스트: "선전포고"가 들어간 명령이면 첫 상대와 전쟁, "진군 … (ID)"면 그 땅을 점령
+  const relation_changes = [];
+  const war_updates = [];
+  const battles = [];
+  const occupations = [];
+  for (const i of inputs) {
+    const target = aliveNations(room).find((n) => n.id !== i.nation && i.text?.includes(n.name));
+    if (target && /선전포고/.test(i.text)) relation_changes.push({ nation_a: i.nation, nation_b: target.id, status: "war" });
+    const m = /\(([A-Z]{3}(?:-[A-Z]{1,3})?)\)/.exec(i.text || "");
+    const owner = m && room.world.owner[m[1]];
+    if (owner && owner !== i.nation && /진군/.test(i.text) && room.world.relations[relKey(owner, i.nation)] === "war") {
+      battles.push({ name: `${terrName(m[1])} 전투`, territory_id: m[1], attacker: i.nation, defender: owner, winner: i.nation, attacker_losses: 8, defender_losses: 15 });
+      occupations.push({ territory_id: m[1], occupier: i.nation });
+      war_updates.push({ attacker: i.nation, defender: owner, score_change: 20, goal: `${terrName(m[1])} 확보` });
+    }
+  }
+  return {
+    nation_changes, territory_changes, relation_changes, events: ["테스트 모드의 한 해가 지나갔다."],
+    territory_updates, war_updates, battles, occupations,
+    newspaper: { name: room.world.paper || "대륙일보", headlines: [{ title: "올해도 국경은 조용하지 않았다", body: "각국이 저마다의 셈법으로 움직였다. 상인들은 새 길을 찾고 있다." }, { title: "시금치 값 폭등", body: "개척지에서 거둔 시금치가 시장에 풀리기 전까지 값은 계속 오를 전망이다." }] },
+  };
 }
 
 /**
@@ -845,12 +1180,13 @@ async function generate(room, kind) {
     return;
   }
 
-  const changes = applyWorldChanges(room, toolInput);
+  const { changes, news } = applyWorldChanges(room, toolInput);
   resolveAiProposals(room, changes);
   tickEconomy(room);
   const isFirst = turnNo === 1 || !room.log.some((e) => e.type === "turn");
   room.log.push({
     snap: snapshotOf(room.world),
+    ...(news ? { news } : {}),
     ...(isFirst ? { snap0: snapshotOf(before) } : {}),
     type: "turn",
     n: turnNo,
@@ -880,6 +1216,76 @@ function snapshotOf(world) {
   return { owner: { ...world.owner }, stats };
 }
 
+// ---------------------------------------------------------------- 국기 (AI가 SVG로 그린다)
+
+const FLAG_TAGS = new Set(["svg", "g", "rect", "circle", "ellipse", "path", "polygon", "polyline", "line"]);
+const FLAG_ATTRS = new Set(["xmlns", "viewBox", "width", "height", "x", "y", "cx", "cy", "r", "rx", "ry", "d", "points", "x1", "y1", "x2", "y2", "fill", "stroke", "stroke-width", "stroke-linejoin", "stroke-linecap", "opacity", "fill-opacity", "stroke-opacity", "transform", "fill-rule"]);
+
+/** 서버 쪽 1차 검사: 허용한 도형 태그와 속성만, 스크립트·링크·스타일 금지. 화면에 넣을 때 클라이언트가 한 번 더 다시 만든다 */
+function sanitizeFlag(svg) {
+  if (typeof svg !== "string") return "";
+  svg = svg.trim();
+  if (!svg.startsWith("<svg") || svg.length > 8000) return "";
+  if (/script|href|url\(|javascript:|<!|style\s*=|&|\bon[a-z]+\s*=/i.test(svg)) return "";
+  for (const m of svg.matchAll(/<\/?\s*([a-zA-Z][\w:-]*)/g)) if (!FLAG_TAGS.has(m[1])) return "";
+  for (const m of svg.matchAll(/\s([a-zA-Z][\w:-]*)\s*=/g)) if (!FLAG_ATTRS.has(m[1])) return "";
+  return svg;
+}
+
+function fallbackFlag(n) {
+  const c = n.color || "#338ced";
+  const h = parseInt(n.id.slice(1, 3), 16);
+  const layouts = [
+    `<rect width="60" height="40" fill="${c}"/><rect y="13" width="60" height="14" fill="#f4f1e8"/>`,
+    `<rect width="60" height="40" fill="#f4f1e8"/><rect width="20" height="40" fill="${c}"/><circle cx="40" cy="20" r="8" fill="${c}"/>`,
+    `<rect width="60" height="40" fill="${c}"/><path d="M0 0L60 40M60 0L0 40" stroke="#f4f1e8" stroke-width="6"/>`,
+    `<rect width="60" height="40" fill="${c}"/><circle cx="30" cy="20" r="10" fill="none" stroke="#f4f1e8" stroke-width="3"/>`,
+  ];
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40">${layouts[h % layouts.length]}</svg>`;
+}
+
+/** 나라 국기를 AI가 디자인한다. description이 비면 나라 정보만 보고 알아서 */
+const FLAG_JOBS = new Set(); // 국기를 그리는 중인 나라 id
+async function makeFlag(room, n, description = "") {
+  if (FLAG_JOBS.has(n.id)) return;
+  FLAG_JOBS.add(n.id);
+  pushState(room);
+  const gen = { aborted: false, current: null, model: MODELS[room.settings.model] ? room.settings.model : DEFAULT_SETTINGS.model, abort() {} };
+  let svg = "";
+  try {
+    const result = await runStream(gen, {
+      system: [
+        "당신은 가상의 나라를 위한 국기 디자이너입니다. 요청에 맞는 국기를 SVG 코드 하나로만 답합니다.",
+        "## 형식 (반드시 지킬 것)",
+        '- <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 40"> 로 시작해 </svg> 로 끝나는 코드만 출력하세요. 설명이나 코드 블록 표시 없이.',
+        "- 쓸 수 있는 요소: g, rect, circle, ellipse, path, polygon, polyline, line. 글자(text), 이미지, 스타일(style), 링크, 그라데이션, 필터는 쓰지 마세요.",
+        "- 쓸 수 있는 속성: x y width height cx cy r rx ry d points x1 y1 x2 y2 fill stroke stroke-width stroke-linejoin stroke-linecap opacity fill-opacity stroke-opacity transform fill-rule",
+        "- 색은 #rrggbb로. 3~4가지 색, 멀리서도 알아볼 수 있게 단순하고 대담하게. 전체 크기 60×40을 꽉 채우세요.",
+        "- 상징은 나라의 이름, 체제, 종족, 특산물, 세계관에서 자유롭게 떠올리세요.",
+      ].join("\n"),
+      messages: [
+        {
+          role: "user",
+          content: `나라: 「${n.name}」 / 통치자 ${n.ruler || "?"} / 종족 ${n.race || "?"} / 체제 ${n.government || "?"} / 지도 색 ${n.color}\n시대: ${ERAS[room.settings.era].label}${room.settings.systemPrompt.trim() ? `\n세계관: ${room.settings.systemPrompt.trim().slice(0, 600)}` : ""}\n${description ? `국기 요청: ${description}` : "국기 요청: (없음 — 나라에 어울리게 알아서)"}`,
+        },
+      ],
+      maxTokens: 4000,
+      effort: "low",
+      mock: fallbackFlag(n).replace("#f4f1e8", "#ffd84d"),
+      onText: () => {},
+    });
+    const m = /<svg[\s\S]*?<\/svg>/i.exec(result.text || "");
+    svg = sanitizeFlag(m ? m[0] : "");
+  } catch (err) {
+    console.error("[국기 실패]", err);
+  }
+  // 그리는 동안 되돌리기 등으로 나라 객체가 바뀌었을 수 있으니 지금 세계에서 다시 찾는다
+  const live = room.world.nations[n.id] || n;
+  live.flag = svg || fallbackFlag(live);
+  FLAG_JOBS.delete(n.id);
+  pushState(room);
+}
+
 // ---------------------------------------------------------------- 서신과 조약
 
 function addLetter(room, { from, to, text, treaty }) {
@@ -893,6 +1299,7 @@ function addLetter(room, { from, to, text, treaty }) {
   if (target) send(target.ws, { t: "letter_in", from: fromN?.name, treaty: letter.treaty ? TREATIES[letter.treaty] : null });
   if (letter.treaty) systemChat(room, `「${fromN?.name}」이(가) 「${toN?.name}」에 ${TREATIES[letter.treaty]}을(를) 제안했어요.`);
   pushLetters(room);
+  markDirty(room);
   return letter;
 }
 
@@ -907,6 +1314,7 @@ function pushLetters(room, only) {
 
 function setRelation(room, a, b, status) {
   const key = relKey(a, b);
+  if (room.world.relations[key] === "war" && status !== "war") endWar(room, a, b);
   if (status === "neutral") delete room.world.relations[key];
   else room.world.relations[key] = status;
 }
@@ -1090,9 +1498,13 @@ function syncOpening(room) {
 }
 
 function resetWorld(room) {
-  const W = room.world;
+  const W = ensureWorld(room.world);
   W.owner = {};
   W.relations = {};
+  W.wars = {};
+  W.occupied = {};
+  W.terr = {};
+  W.paper = "";
   for (const n of nationsOf(room)) {
     Object.assign(n, { stats: { ...n.start.stats }, population: n.start.population, treasury: n.start.treasury, military: n.start.military, influence: n.start.influence, alive: true });
     if (n.start.territory) W.owner[n.start.territory] = n.id;
@@ -1130,6 +1542,18 @@ function sanitizeImportedWorld(world) {
     const [a, b] = String(k).split("|");
     if (out.nations[a] && out.nations[b] && RELATIONS[v]) out.relations[relKey(a, b)] = v;
   }
+  for (const w of Object.values(world.wars || {})) {
+    if (!w || !out.nations[w.a] || !out.nations[w.b]) continue;
+    out.wars[relKey(w.a, w.b)] = { a: w.a, b: w.b, score: clampInt(w.score, -100, 100, 0), goal: oneLine(w.goal, 80), since: clampInt(w.since, 0, 1e5, 0) };
+  }
+  for (const [t, nid] of Object.entries(world.occupied || {})) if (TERR.has(t) && out.nations[nid] && out.owner[t]) out.occupied[t] = nid;
+  for (const [t, f] of Object.entries(world.terr || {})) {
+    if (!TERR.has(t) || !f) continue;
+    const list = (v, max) => (Array.isArray(v) ? v.map((x) => oneLine(x, 16)).filter(Boolean).slice(0, max) : []);
+    out.terr[t] = { goods: list(f.goods, 6), buildings: list(f.buildings, 8), dev: clampInt(f.dev, 0, 10, 0) };
+  }
+  out.paper = oneLine(world.paper, 20);
+  for (const raw of Object.values(world.nations)) if (out.nations[raw?.id]) out.nations[raw.id].flag = sanitizeFlag(raw.flag);
   return out;
 }
 
@@ -1207,6 +1631,7 @@ function handleMessage(conn, msg) {
       );
       placeNation(room, n, tid);
       member.nationId = n.id;
+      makeFlag(room, n, oneLine(msg.flag, 200));
       member.draft = null;
       notice(room, `${member.name}님이 ${terrName(tid)}에 「${n.name}」을(를) 세웠어요.`);
       pushState(room);
@@ -1273,6 +1698,7 @@ function handleMessage(conn, msg) {
       room.ooc.push(entry);
       if (room.ooc.length > 200) room.ooc.shift();
       broadcast(room, { t: "ooc", entry });
+      markDirty(room);
       return;
     }
     case "roll": {
@@ -1381,6 +1807,14 @@ function handleMessage(conn, msg) {
       pushState(room);
       return;
     }
+    case "flag_make": {
+      const target = room.world.nations[msg.id];
+      if (!target) return;
+      if (!isHost && target.id !== member.nationId) return send(member.ws, { t: "error", text: "내 나라 국기만 바꿀 수 있어요." });
+      if (FLAG_JOBS.has(target.id)) return send(member.ws, { t: "error", text: "국기를 그리는 중이에요." });
+      makeFlag(room, target, oneLine(msg.description, 200));
+      return;
+    }
     case "letter": {
       if (!myNation?.alive) return send(member.ws, { t: "error", text: "먼저 나라를 세워 주세요." });
       const to = room.world.nations[msg.to];
@@ -1451,7 +1885,7 @@ function handleMessage(conn, msg) {
   }
 }
 
-function handleJoin(conn, ws, msg) {
+async function handleJoin(conn, ws, msg) {
   if (ACCESS_PASSWORD && !safeEqual(msg.access ?? "", ACCESS_PASSWORD)) {
     return send(ws, { t: "join_error", text: "입장 비밀번호가 틀렸어요.", field: "access" });
   }
@@ -1464,7 +1898,8 @@ function handleJoin(conn, ws, msg) {
   const token = typeof msg.token === "string" && /^[a-f0-9]{32}$/.test(msg.token) ? msg.token : null;
   if (!token) return send(ws, { t: "join_error", text: "잘못된 접속 정보예요. 새로고침해 주세요." });
 
-  const room = getOrCreateRoom(password);
+  const room = await getOrCreateRoom(password);
+  if (ws.readyState !== 1) return;
   if (room.banned.has(token)) return send(ws, { t: "join_error", text: "이 방에서 강퇴되어 들어갈 수 없어요." });
 
   const created = room.fresh;
@@ -1494,7 +1929,7 @@ function handleJoin(conn, ws, msg) {
       ws, connected: true, draft: null, joinedAt: Date.now(), leaveTimer: null, nationId: null,
     };
     // 예전에 같은 기기로 세운 나라가 남아 있으면 다시 맡는다
-    const prev = room.pastNations?.[token];
+    const prev = room.pastNations[token];
     if (prev && room.world.nations[prev] && !memberOfNation(room, prev)) member.nationId = prev;
     room.members.set(member.id, member);
     room.emptySince = null;
@@ -1522,7 +1957,7 @@ function handleClose(conn, ws) {
   member.leaveTimer = setTimeout(() => {
     if (!member.connected && room.members.get(member.id) === member) {
       // 나간 사람의 나라는 남겨 두고, 같은 기기로 돌아오면 다시 맡긴다
-      if (member.nationId) (room.pastNations ||= {})[member.token] = member.nationId;
+      if (member.nationId) room.pastNations[member.token] = member.nationId;
       removeMember(room, member, "나갔어요.");
     }
   }, RECONNECT_GRACE_MS);
@@ -1578,7 +2013,10 @@ wss.on("connection", (ws) => {
         send(ws, { t: "join_error", text: "시도 횟수가 너무 많아요. 새로고침 후 다시 시도해 주세요." });
         return ws.close();
       }
-      return handleJoin(conn, ws, msg);
+      return handleJoin(conn, ws, msg).catch((err) => {
+        console.error("[입장 실패]", err);
+        send(ws, { t: "join_error", text: "방을 여는 중에 문제가 생겼어요. 다시 시도해 주세요." });
+      });
     }
     if (msg.t === "ping") return send(ws, { t: "pong" });
     handleMessage(conn, msg);

@@ -10,6 +10,45 @@
     return e;
   };
 
+  // AI가 그린 국기 SVG를 그대로 넣지 않고, 허용한 도형·속성·값만 골라 새로 만든다
+  const FLAG_TAGS = new Set(["svg", "g", "rect", "circle", "ellipse", "path", "polygon", "polyline", "line"]);
+  const FLAG_ATTRS = new Set(["x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "d", "points", "x1", "y1", "x2", "y2", "fill", "stroke", "stroke-width", "stroke-linejoin", "stroke-linecap", "opacity", "fill-opacity", "stroke-opacity", "transform", "fill-rule"]);
+  const SAFE_VALUE = /^[#a-zA-Z0-9 .,\-()%]*$/;
+  function buildFlag(src) {
+    if (typeof src !== "string" || !src.startsWith("<svg")) return null;
+    let doc;
+    try {
+      doc = new DOMParser().parseFromString(src, "image/svg+xml");
+    } catch {
+      return null;
+    }
+    const root = doc.documentElement;
+    if (!root || root.nodeName !== "svg" || doc.querySelector("parsererror")) return null;
+    const copy = (node) => {
+      const tag = node.nodeName;
+      if (!FLAG_TAGS.has(tag)) return null;
+      const out = document.createElementNS(NS, tag);
+      for (const a of node.attributes) {
+        if (!FLAG_ATTRS.has(a.name) || a.value.length > 2000 || !SAFE_VALUE.test(a.value) || /url|javascript/i.test(a.value)) continue;
+        out.setAttribute(a.name, a.value);
+      }
+      for (const c of node.children) {
+        const k = copy(c);
+        if (k) out.append(k);
+      }
+      return out;
+    };
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 60 40");
+    svg.setAttribute("preserveAspectRatio", "none");
+    for (const c of root.children) {
+      const k = copy(c);
+      if (k) svg.append(k);
+    }
+    return svg.childElementCount ? svg : null;
+  }
+  window.buildFlag = buildFlag;
+
   class WorldMap {
     constructor(svg, data, { onSelect, onHover } = {}) {
       this.svg = svg;
@@ -31,6 +70,9 @@
       this.defs = svgEl("defs");
       this.gTerr = svgEl("g", { class: "m-terr" });
       this.gNear = svgEl("g", { class: "m-near" });
+      this.gOcc = svgEl("g", { class: "m-occ" });
+      this.gBattle = svgEl("g", { class: "m-battle" });
+      this.defs2 = svgEl("defs");
       this.gGlow = svgEl("g", { class: "m-glow" });
       this.gBorder = svgEl("g", { class: "m-border" });
       this.gTerrLabels = svgEl("g", { class: "m-tlabels" });
@@ -44,7 +86,7 @@
       if (data.land) {
         coast.append(svgEl("path", { class: "c3", d: data.land }), svgEl("path", { class: "c2", d: data.land }), svgEl("path", { class: "c1", d: data.land }));
       }
-      svg.append(this.defs, sea, grid, coast, this.gTerr, this.gNear, this.gGlow, this.gBorder, this.gTerrLabels, this.hover, this.gSel, this.gCaps, this.gLabels);
+      svg.append(this.defs, this.defs2, sea, grid, coast, this.gTerr, this.gOcc, this.gNear, this.gGlow, this.gBorder, this.gTerrLabels, this.hover, this.gSel, this.gBattle, this.gCaps, this.gLabels);
       this.borders = {};
 
       this.paths = new Map();
@@ -73,11 +115,31 @@
       const u = r.width > 0 ? Math.max(v.w / r.width, v.h / r.height) : 1;
       this.svg.style.setProperty("--u", u.toFixed(4));
       for (const c of this.capEls || []) {
+        if (c.flag) {
+          const w = 21 * u;
+          const hgt = 14 * u;
+          c.el.setAttribute("x", c.x - w / 2);
+          c.el.setAttribute("y", c.y - hgt / 2);
+          c.el.setAttribute("width", w);
+          c.el.setAttribute("height", hgt);
+          c.frame.setAttribute("x", c.x - w / 2);
+          c.frame.setAttribute("y", c.y - hgt / 2);
+          c.frame.setAttribute("width", w);
+          c.frame.setAttribute("height", hgt);
+          continue;
+        }
         const half = 4.5 * u;
         c.el.setAttribute("x", c.x - half);
         c.el.setAttribute("y", c.y - half);
         c.el.setAttribute("width", half * 2);
         c.el.setAttribute("height", half * 2);
+      }
+      for (const b of this.battleEls || []) {
+        const hh = 6 * u;
+        b.ring.setAttribute("cx", b.x);
+        b.ring.setAttribute("cy", b.y);
+        b.ring.setAttribute("r", hh * 1.6);
+        b.x1.setAttribute("d", `M${b.x - hh} ${b.y - hh}L${b.x + hh} ${b.y + hh}M${b.x + hh} ${b.y - hh}L${b.x - hh} ${b.y + hh}`);
       }
     }
     aspect() {
@@ -268,14 +330,64 @@
         this.gLabels.append(label);
         const cap = this.byId.get(n.capitalTerritory);
         if (cap) {
-          // 수도: 영토 이름표 아래쪽의 작은 마름모
           const x = cap.lx;
           const y = cap.ly + size * 0.75;
-          const el = svgEl("rect", { transform: `rotate(45 ${x} ${y})`, class: "cap" });
-          this.gCaps.append(el);
-          this.capEls.push({ el, x, y });
+          const flag = n.flag && buildFlag(n.flag);
+          if (flag) {
+            // 수도: 국기
+            flag.setAttribute("class", "capflag");
+            const frame = svgEl("rect", { class: "capframe" });
+            this.gCaps.append(flag, frame);
+            this.capEls.push({ el: flag, frame, x, y: y + size * 0.25, flag: true });
+          } else {
+            // 국기가 없으면 작은 마름모
+            const el = svgEl("rect", { transform: `rotate(45 ${x} ${y})`, class: "cap" });
+            this.gCaps.append(el);
+            this.capEls.push({ el, x, y });
+          }
         }
       }
+    }
+
+    /** 점령지: 원래 주인 색 위에 점령한 나라 색 줄무늬 */
+    setOccupied(occupied, nations) {
+      this.defs2.replaceChildren();
+      this.gOcc.replaceChildren();
+      const byId = new Map(nations.map((n) => [n.id, n]));
+      const made = new Set();
+      for (const [tid, nid] of Object.entries(occupied || {})) {
+        const n = byId.get(nid);
+        const t = this.byId.get(tid);
+        if (!n || !t) continue;
+        if (!made.has(nid)) {
+          made.add(nid);
+          const pat = svgEl("pattern", { id: `occ-${nid}`, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(-45)" });
+          const line = svgEl("rect", { width: 3, height: 6 });
+          line.style.fill = n.color;
+          pat.append(line);
+          this.defs2.append(pat);
+        }
+        this.gOcc.append(svgEl("path", { d: t.d, class: "occ", fill: `url(#occ-${nid})` }));
+      }
+    }
+
+    /** 지난 턴 전투가 벌어진 곳에 표시 */
+    setBattles(list) {
+      this.gBattle.replaceChildren();
+      this.battleEls = [];
+      for (const b of list || []) {
+        const t = this.byId.get(b.territory);
+        if (!t) continue;
+        const ring = svgEl("circle", { class: "bring" });
+        const x1 = svgEl("path", { class: "bx" });
+        const title = svgEl("title");
+        title.textContent = b.text || "";
+        const g = svgEl("g", { class: "battle" });
+        g.append(title, ring, x1);
+        this.gBattle.append(g);
+        this.battleEls.push({ ring, x1, x: t.lx, y: t.ly });
+      }
+      this.applyView();
     }
 
     /** 확장할 수 있는 빈 땅(내 나라와 맞닿은 곳)에 빗금 */
