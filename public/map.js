@@ -27,12 +27,24 @@
 
       svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
       svg.replaceChildren();
+      // 아래에서 위로: 바다 · 경위선 · 해안 물결 띠 · 육지 · 영토 · 나라 안쪽 띠 · 국경선 · 영토 이름 · 강조 · 수도 · 나라 이름
+      this.defs = svgEl("defs");
       this.gTerr = svgEl("g", { class: "m-terr" });
+      this.gGlow = svgEl("g", { class: "m-glow" });
+      this.gBorder = svgEl("g", { class: "m-border" });
       this.gTerrLabels = svgEl("g", { class: "m-tlabels" });
       this.gSel = svgEl("g", { class: "m-sel" });
       this.gCaps = svgEl("g", { class: "m-caps" });
       this.gLabels = svgEl("g", { class: "m-labels" });
-      svg.append(svgEl("rect", { class: "m-sea", x: -this.W, y: -this.H, width: this.W * 3, height: this.H * 3 }), this.gTerr, this.gTerrLabels, this.gSel, this.gCaps, this.gLabels);
+      this.hover = svgEl("path", { class: "hov" });
+      const sea = svgEl("rect", { class: "m-sea", x: -this.W, y: -this.H, width: this.W * 3, height: this.H * 3 });
+      const grid = svgEl("path", { class: "m-grid", d: data.graticule || "" });
+      const coast = svgEl("g", { class: "m-coast" });
+      if (data.land) {
+        coast.append(svgEl("path", { class: "c3", d: data.land }), svgEl("path", { class: "c2", d: data.land }), svgEl("path", { class: "c1", d: data.land }));
+      }
+      svg.append(this.defs, sea, grid, coast, this.gTerr, this.gGlow, this.gBorder, this.gTerrLabels, this.hover, this.gSel, this.gCaps, this.gLabels);
+      this.borders = {};
 
       this.paths = new Map();
       for (const t of data.territories) {
@@ -181,6 +193,7 @@
           return;
         }
         const id = e.target?.dataset?.id || null;
+        this.setHover(id);
         this.onHover(id, e.clientX, e.clientY);
       });
       const end = (e) => {
@@ -196,7 +209,10 @@
       };
       svg.addEventListener("pointerup", end);
       svg.addEventListener("pointercancel", end);
-      svg.addEventListener("pointerleave", () => this.onHover(null));
+      svg.addEventListener("pointerleave", () => {
+        this.setHover(null);
+        this.onHover(null);
+      });
       svg.addEventListener(
         "wheel",
         (e) => {
@@ -228,7 +244,9 @@
           p.style.fill = "";
         }
       }
+      this.myNation = myNation;
       this.drawLabels(myNation);
+      this.drawBorders();
       this.applyView();
       this.select(this.selected);
     }
@@ -259,12 +277,44 @@
       }
     }
 
+    setHover(id) {
+      if (id === this.hoverId) return;
+      this.hoverId = id;
+      if (id && this.byId.has(id)) this.hover.setAttribute("d", this.byId.get(id).d);
+      else this.hover.removeAttribute("d");
+    }
+
+    /** 나라 국경: 서버가 영토를 합쳐 만든 바깥 경계. 안쪽 띠(잘라 낸 굵은 선) + 진한 국경선 */
+    setBorders(borders) {
+      this.borders = borders || {};
+      this.drawBorders();
+    }
+    drawBorders() {
+      this.defs.replaceChildren();
+      this.gGlow.replaceChildren();
+      this.gBorder.replaceChildren();
+      for (const [nid, d] of Object.entries(this.borders)) {
+        const n = this.nations.get(nid);
+        if (!n || !d) continue;
+        const cid = `clip-${nid}`;
+        const cp = svgEl("clipPath", { id: cid });
+        cp.append(svgEl("path", { d }));
+        this.defs.append(cp);
+        const glow = svgEl("path", { d, class: "ng" + (nid === this.myNation ? " mine" : ""), "clip-path": `url(#${cid})` });
+        glow.style.stroke = `color-mix(in srgb, ${n.color} 62%, #ffffff)`;
+        this.gGlow.append(glow);
+        const line = svgEl("path", { d, class: "nb" + (nid === this.myNation ? " mine" : "") });
+        line.style.setProperty("--c", n.color);
+        this.gBorder.append(line);
+      }
+    }
+
     select(id) {
       this.selected = id && this.paths.has(id) ? id : null;
       this.gSel.replaceChildren();
       if (!this.selected) return;
       const t = this.byId.get(this.selected);
-      this.gSel.append(svgEl("path", { d: t.d, class: "sel" }));
+      this.gSel.append(svgEl("path", { d: t.d, class: "sel-under" }), svgEl("path", { d: t.d, class: "sel" }));
     }
 
     nameOf(id) {

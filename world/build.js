@@ -2,11 +2,12 @@
 // 큰 나라는 지역으로 나누고, 작은 속령은 합치거나 빼고, 메르카토르로 투영해 SVG 경로로 만든다.
 import { createRequire } from "node:module";
 import { feature } from "topojson-client";
-import { geoMercator, geoPath, geoArea, geoCentroid } from "d3-geo";
+import { geoMercator, geoPath, geoArea, geoCentroid, geoGraticule } from "d3-geo";
 import polygonClipping from "polygon-clipping";
 
 const require = createRequire(import.meta.url);
 const atlas = require("world-atlas/countries-50m.json");
+const landAtlas = require("world-atlas/land-50m.json");
 const isoCountries = require("i18n-iso-countries");
 
 // 지도에 쓰는 한국어 이름 (ISO 3166-1 alpha-3)
@@ -160,6 +161,10 @@ function boxPoly([x0, x1, y0, y1]) {
   return [ring];
 }
 
+// 나라 경계(여러 영토의 합집합)를 그리기 위해 영토별 경위도 도형과 투영을 기억해 둔다
+const GEO = new Map();
+let PATH = null;
+
 export function buildWorld() {
   const fc = feature(atlas, atlas.objects.countries);
   /** @type {Map<string, number[][][][]>} id → MultiPolygon 좌표 */
@@ -219,9 +224,31 @@ export function buildWorld() {
     if (area < 1500 && !KEEP_SMALL.has(p.id)) continue; // 아주 작은 나라는 지도에서 뺀다
     const d = path(geo);
     if (!d) continue;
+    GEO.set(p.id, p.coords);
     const [lx, ly] = projection(geoCentroid(best));
     territories.push({ id: p.id, name: p.name, d, lx: Math.round(lx), ly: Math.round(ly), area });
   }
   territories.sort((a, b) => a.name.localeCompare(b.name, "ko"));
-  return { w: W, h: H, territories };
+  PATH = path;
+  // 바다에 깔 경위선 (20°마다)
+  const graticule = path(geoGraticule().step([20, 20]).extent([[-180, -80], [180.01, 80.01]])());
+  // 해안선 물결 띠와 작은 섬들을 그릴 육지 전체 윤곽
+  const land = geoPath(projection).digits(0)(feature(landAtlas, landAtlas.objects.land));
+  return { w: W, h: H, territories, graticule, land };
+}
+
+/** 여러 영토를 하나로 합친 바깥 경계선 SVG 경로. 나라 국경을 그릴 때 쓴다 */
+export function borderPath(ids) {
+  const polys = ids.map((id) => GEO.get(id)).filter(Boolean);
+  if (!polys.length || !PATH) return "";
+  let coords;
+  if (polys.length === 1) coords = polys[0];
+  else {
+    try {
+      coords = polygonClipping.union(...polys).map((poly) => poly.map((ring) => densify(ring.slice().reverse())));
+    } catch {
+      coords = polys.flat(); // 합치기에 실패하면 각각 그린다
+    }
+  }
+  return PATH({ type: "MultiPolygon", coordinates: coords }) || "";
 }

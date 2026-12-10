@@ -20,6 +20,11 @@
   --map-border: #000000;
   --map-label: #ffffff;
   --map-halo: rgba(0, 0, 0, 0.8);
+  --map-grid: #161616;
+  --map-wave: #222222;
+  --map-coast: #3a3a3a;
+  --map-frame: #2c2c2c;
+  --map-edge-mix: #000000;
   --warn: var(--muted);
   --bad: #e46a6a;
   --bad-soft: rgba(228, 106, 106, 0.13);
@@ -51,6 +56,11 @@
   --map-border: #b9bec6;
   --map-label: #111111;
   --map-halo: rgba(255, 255, 255, 0.9);
+  --map-grid: #dcdfe3;
+  --map-wave: #cfd4da;
+  --map-coast: #8f97a2;
+  --map-frame: #c4c9d0;
+  --map-edge-mix: #000000;
   --bad-soft: rgba(183, 58, 58, 0.09);
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
   color-scheme: light;
@@ -181,34 +191,58 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.65; }
 
 /* 지도 */
 .map-wrap { position: relative; min-height: 0; overflow: hidden; background: var(--map-sea); }
+.map-wrap::before, .map-wrap::after { content: ''; position: absolute; pointer-events: none; z-index: 2; }
+.map-wrap::before { inset: 6px; border: 1px solid var(--map-frame); }
+.map-wrap::after { inset: 9px; border: 1px solid color-mix(in srgb, var(--map-frame) 55%, transparent); }
+.compass { position: absolute; top: 16px; right: 16px; width: 34px; height: 46px; z-index: 3; pointer-events: none; color: var(--map-label); opacity: 0.8; }
+.compass .n { font: 700 10px/1 var(--ui); fill: currentColor; text-anchor: middle; }
+.compass .arm { fill: currentColor; }
+.compass .arm2 { fill: none; stroke: currentColor; stroke-width: 1; }
+.compass circle { fill: none; stroke: currentColor; stroke-width: 0.8; opacity: 0.6; }
+.preview { position: relative; }
+.preview::before { content: ''; position: absolute; inset: 5px; border: 1px solid var(--map-frame); pointer-events: none; z-index: 1; }
 .map-svg { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
 .map-svg.dragging { cursor: grabbing; }
 .map-svg .m-sea { fill: var(--map-sea); }
-.map-svg .t { stroke: var(--map-border); stroke-width: 0.6px; stroke-linejoin: round; vector-effect: non-scaling-stroke; transition: fill 0.25s; }
+.map-svg .m-grid { fill: none; stroke: var(--map-grid); stroke-width: 0.7px; vector-effect: non-scaling-stroke; pointer-events: none; }
+/* 해안 물결선: 굵은 선 위에 바다색 선을 겹쳐 해안에서 떨어진 가는 선 하나만 남긴다 */
+.map-svg .m-coast path { stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.map-svg .m-coast .c3 { fill: none; stroke: var(--map-wave); stroke-width: 11px; }
+.map-svg .m-coast .c2 { fill: none; stroke: var(--map-sea); stroke-width: 9.4px; }
+.map-svg .m-coast .c1 { fill: var(--map-land); stroke: var(--map-coast); stroke-width: 1.6px; }
+.map-svg.dragging .m-coast .c3, .map-svg.dragging .m-coast .c2 { visibility: hidden; }
+.map-svg .t { stroke: var(--map-border); stroke-width: 0.5px; stroke-linejoin: round; vector-effect: non-scaling-stroke; transition: fill 0.25s; }
+.map-svg .ng { fill: none; stroke-width: 9px; stroke-opacity: 0.8; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.map-svg .ng.mine { stroke-opacity: 0.95; stroke-width: 11px; }
+.map-svg .nb { fill: none; stroke: color-mix(in srgb, var(--c) 45%, var(--map-edge-mix)); stroke-width: 1.6px; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.map-svg .nb.mine { stroke-width: 2.2px; }
+.map-svg .hov { fill: none; stroke: var(--map-label); stroke-width: 1.4px; stroke-opacity: 0.7; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.map-svg.dragging .hov { display: none; }
 .map-svg .t.free { fill: var(--map-land); }
 .map-svg .t.free:hover { fill: var(--map-land-hover); }
-.map-svg .t.owned { fill-opacity: 0.82; }
+.map-svg .t.owned { fill-opacity: 0.74; }
 .map-svg .t.owned:hover { fill-opacity: 1; }
 .map-svg.picking .t.free:hover { fill: var(--accent); fill-opacity: 0.45; cursor: pointer; }
 .map-svg.picking .t.owned { fill-opacity: 0.6; }
-.map-svg .sel { fill: none; stroke: var(--accent); stroke-width: 2.2px; vector-effect: non-scaling-stroke; pointer-events: none; }
-:root[data-theme='light'] .map-svg .sel { stroke: #111; }
-.map-svg .nl { font-size: clamp(calc(var(--u, 1) * 12px), var(--fs, 14px), calc(var(--u, 1) * 30px)); fill: var(--map-label); stroke: var(--map-halo); stroke-width: 3px; paint-order: stroke; vector-effect: non-scaling-stroke; font-weight: 800; text-anchor: middle; dominant-baseline: middle; letter-spacing: -0.02em; pointer-events: none; }
+.map-svg .sel-under { fill: none; stroke: var(--map-halo); stroke-width: 4.5px; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; }
+.map-svg .sel { fill: none; stroke: var(--map-label); stroke-width: 2px; stroke-dasharray: 6 4; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; animation: ants 0.9s linear infinite; }
+@keyframes ants { to { stroke-dashoffset: -20; } }
+.map-svg .nl { font-size: clamp(calc(var(--u, 1) * 12px), var(--fs, 14px), calc(var(--u, 1) * 30px)); fill: var(--map-label); stroke: var(--map-halo); stroke-width: 3px; paint-order: stroke; vector-effect: non-scaling-stroke; font-weight: 800; text-anchor: middle; dominant-baseline: middle; letter-spacing: 0.14em; pointer-events: none; }
 .map-svg .tl { fill: var(--muted); font-size: calc(var(--u, 1) * 11px); text-anchor: middle; dominant-baseline: middle; pointer-events: none; display: none; stroke: var(--map-halo); stroke-width: 2px; paint-order: stroke; vector-effect: non-scaling-stroke; }
 .map-svg.zoomed .tl { display: block; }
 .map-svg.zoomed .nl { opacity: 0.85; }
 .map-svg .cap { fill: var(--map-label); stroke: var(--map-halo); stroke-width: 1.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
 .map-tip { position: absolute; z-index: 4; pointer-events: none; padding: 5px 9px; border-radius: 5px; background: var(--text); color: var(--bg); font-size: 12px; font-weight: 600; white-space: nowrap; box-shadow: var(--shadow); }
 .map-tip small { font-weight: 500; opacity: 0.75; margin-left: 4px; }
-.map-ctrl { position: absolute; right: 10px; bottom: 10px; display: flex; flex-direction: column; gap: 4px; z-index: 3; }
+.map-ctrl { position: absolute; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 4px; z-index: 3; }
 .map-ctrl .btn { width: 32px; height: 32px; padding: 0; background: var(--surface); }
-.map-legend { position: absolute; left: 10px; top: 10px; z-index: 3; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 70px); pointer-events: none; }
+.map-legend { position: absolute; left: 16px; top: 16px; z-index: 3; display: flex; flex-wrap: wrap; gap: 4px; max-width: calc(100% - 70px); pointer-events: none; }
 .map-legend span { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--line-soft); font-size: 12px; font-weight: 600; }
 .map-legend i { width: 9px; height: 9px; border-radius: 2px; flex: none; }
 .found-banner { position: absolute; left: 50%; top: 12px; translate: -50% 0; z-index: 4; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 16px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); text-align: center; box-shadow: var(--shadow); max-width: calc(100% - 24px); }
 .found-banner b { font-size: 14px; }
 .found-banner span { font-size: 12px; opacity: 0.85; }
-.terr-card { position: absolute; left: 10px; bottom: 10px; z-index: 5; width: min(300px, calc(100% - 64px)); padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px; }
+.terr-card { position: absolute; left: 16px; bottom: 16px; z-index: 5; width: min(300px, calc(100% - 64px)); padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px; }
 .terr-card .head { display: flex; align-items: baseline; gap: 8px; }
 .terr-card .head b { font-size: 16px; font-weight: 800; }
 .terr-card .head code { font: 600 11px/1 var(--ui); color: var(--muted); }

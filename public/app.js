@@ -84,6 +84,7 @@ let worldData = null;
 let map = null;
 let selectedTerr = null;
 let foundTerr = null;
+let borders = {};
 
 const me = () => state?.members.find((m) => m.id === state.you);
 const isHost = () => Boolean(state && state.hostId === state.you);
@@ -175,6 +176,9 @@ worldPromise.then((data) => {
   for (const n of sample) for (const t of n.territories) owner[t] = n.id;
   const pm = new WorldMap($("preview-map"), data);
   pm.setWorld(owner, sample, "a");
+  Promise.all(sample.map((n) => fetch(`border?ids=${n.territories.join(",")}`).then((r) => r.json()).then((j) => [n.id, j.d])))
+    .then((pairs) => pm.setBorders(Object.fromEntries(pairs)))
+    .catch(() => {});
 });
 
 joinForm.addEventListener("submit", (e) => {
@@ -330,6 +334,10 @@ function handle(msg) {
       attachToInput(msg.text);
       toast(`주사위 ${msg.total} — 명령 끝에 붙여 뒀어요.`);
       break;
+    case "borders":
+      borders = msg.borders || {};
+      map?.setBorders(borders);
+      break;
     case "export_data":
       if (msg.purpose === "download") {
         const title = (state?.settings.title || "파티챗").replace(/[\\/:*?"<>|]/g, "_");
@@ -351,6 +359,7 @@ async function initMap() {
   const data = await worldPromise;
   if (!data) return toast("지도를 불러오지 못했어요. 새로고침해 주세요.", true);
   map = new WorldMap($("map"), data, { onSelect: onTerrSelect, onHover: onTerrHover });
+  map.setBorders(borders);
   if (state) {
     syncMap();
     const mine = myNation();

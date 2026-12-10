@@ -7,7 +7,7 @@ import express from "express";
 import compression from "compression";
 import { WebSocketServer } from "ws";
 import Anthropic from "@anthropic-ai/sdk";
-import { buildWorld } from "./world/build.js";
+import { buildWorld, borderPath } from "./world/build.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -302,7 +302,39 @@ function publicState(room, viewer) {
   };
 }
 
-const pushState = (room) => room.members.forEach((m) => send(m.ws, publicState(room, m)));
+// 나라 국경선(영토 합집합)은 영토 구성이 바뀔 때만 다시 계산해서 보낸다
+const borderCache = new Map();
+function nationBorders(room) {
+  const out = {};
+  for (const n of aliveNations(room)) {
+    const ids = territoriesOf(room, n.id).sort();
+    if (!ids.length) continue;
+    const key = ids.join(",");
+    if (!borderCache.has(key)) {
+      if (borderCache.size > 500) borderCache.delete(borderCache.keys().next().value);
+      borderCache.set(key, borderPath(ids));
+    }
+    out[n.id] = borderCache.get(key);
+  }
+  return out;
+}
+function borderSignature(room) {
+  return aliveNations(room)
+    .map((n) => n.id + ":" + territoriesOf(room, n.id).sort().join(","))
+    .sort()
+    .join("|");
+}
+function pushBorders(room, force) {
+  const sig = borderSignature(room);
+  if (!force && sig === room.borderSig) return;
+  room.borderSig = sig;
+  broadcast(room, { t: "borders", borders: nationBorders(room) });
+}
+
+const pushState = (room) => {
+  room.members.forEach((m) => send(m.ws, publicState(room, m)));
+  pushBorders(room);
+};
 const pushLog = (room) => broadcast(room, { t: "log", log: room.log.map(({ before, ...e }) => e) });
 const notice = (room, text, kind = "info") => broadcast(room, { t: "notice", text, kind });
 
@@ -1271,6 +1303,7 @@ function handleJoin(conn, ws, msg) {
   send(ws, { t: "ooc_history", entries: room.ooc.slice(-50) });
   if (room.generating) send(ws, { t: "gen_start", kind: room.generating.kind, inputs: room.generating.inputs, resumed: true });
   pushState(room);
+  send(ws, { t: "borders", borders: nationBorders(room) });
 }
 
 function handleClose(conn, ws) {
@@ -1301,6 +1334,14 @@ app.get("/world.json", (req, res) => {
   res.set("Cache-Control", "public, max-age=86400");
   if (req.headers["if-none-match"] === WORLD_ETAG) return res.status(304).end();
   res.type("application/json").send(WORLD_JSON);
+});
+// 미리보기용: 영토 목록을 합친 국경선
+app.get("/border", (req, res) => {
+  const ids = String(req.query.ids || "").split(",").filter((id) => TERR.has(id)).slice(0, 40).sort();
+  const key = ids.join(",");
+  if (!borderCache.has(key)) borderCache.set(key, ids.length ? borderPath(ids) : "");
+  res.set("Cache-Control", "public, max-age=86400");
+  res.json({ d: borderCache.get(key) });
 });
 app.use("/fonts/pretendard", express.static(path.join(here, "node_modules/pretendard/dist/web/variable"), { maxAge: "30d", immutable: true }));
 app.use(express.static(path.join(here, "public"), { extensions: ["html"] }));
