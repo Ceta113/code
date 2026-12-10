@@ -230,11 +230,71 @@ export function buildWorld() {
   }
   territories.sort((a, b) => a.name.localeCompare(b.name, "ko"));
   PATH = path;
+  const nb = computeNeighbors();
+  for (const t of territories) t.nb = [...(nb.get(t.id) || [])].sort();
   // 바다에 깔 경위선 (20°마다)
   const graticule = path(geoGraticule().step([20, 20]).extent([[-180, -80], [180.01, 80.01]])());
   // 해안선 물결 띠와 작은 섬들을 그릴 육지 전체 윤곽
   const land = geoPath(projection).digits(0)(feature(landAtlas, landAtlas.objects.land));
   return { w: W, h: H, territories, graticule, land };
+}
+
+/**
+ * 맞닿은 영토 찾기: 모든 경계선을 0.1°마다 점으로 찍어 0.1° 격자 칸에 넣고,
+ * 같은 칸을 여러 번(3칸 이상) 함께 쓰는 영토끼리를 이웃으로 본다. 아주 좁은 해협도 이어진 것으로 친다.
+ */
+// 짧은 바닷길로 이어진 곳 (섬나라가 고립되지 않게)
+const SEA_LINKS = [
+  ["GBR", "FRA"], ["GBR", "BEL"], ["GBR", "NLD"], ["IRL", "GBR"], ["ISL", "GBR"], ["ISL", "GRL"], ["GRL", "CAN-N"],
+  ["JPN", "KOR"], ["JPN", "RUS-AM"], ["JPN", "PRK"], ["TWN", "CHN-S"], ["PHL", "TWN"], ["PHL", "MYS"], ["PHL", "IDN"],
+  ["LKA", "IND-S"], ["MDG", "MOZ"], ["COM", "MDG"], ["MUS", "MDG"], ["NZL", "AUS-E"], ["CUB", "USA-S"], ["CUB", "MEX"],
+  ["BHS", "USA-S"], ["BHS", "CUB"], ["JAM", "CUB"], ["PRI", "DOM"], ["TTO", "VEN"], ["MLT", "ITA"], ["MLT", "TUN"],
+  ["BHR", "SAU"], ["CPV", "SEN"], ["SLB", "PNG"], ["WSM", "FJI"], ["FJI", "VUT"], ["VUT", "SLB"], ["SGP", "MYS"],
+  ["SGP", "IDN"], ["IDN", "MYS"], ["IDN", "AUS-C"], ["CYP", "TUR"], ["DNK", "SWE"], ["DNK", "NOR"], ["EST", "FIN"],
+  ["ESP", "MAR"], ["ITA", "TUN"], ["GRC", "TUR"], ["YEM", "DJI"], ["SAU", "EGY"], ["USA-AK", "RUS-FE"], ["TLS", "IDN"],
+];
+
+function computeNeighbors() {
+  const CELL = 0.1;
+  const cells = new Map(); // "x,y" → Set(id)
+  const norm = (x) => ((((x + 180) % 360) + 360) % 360) - 180; // 펴 둔 경도를 되돌린다
+  const put = (id, x, y) => {
+    const k = `${Math.floor(norm(x) / CELL)},${Math.floor(y / CELL)}`;
+    let set = cells.get(k);
+    if (!set) cells.set(k, (set = new Set()));
+    set.add(id);
+  };
+  for (const [id, coords] of GEO) {
+    for (const poly of coords)
+      for (const ring of poly)
+        for (let i = 1; i < ring.length; i++) {
+          const [x0, y0] = ring[i - 1];
+          const [x1, y1] = ring[i];
+          if (Math.abs(x1 - x0) > 90) continue; // 날짜변경선에서 끊긴 변은 건너뛴다
+          const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / CELL));
+          for (let k = 0; k < n; k++) put(id, x0 + ((x1 - x0) * k) / n, y0 + ((y1 - y0) * k) / n);
+        }
+  }
+  const shared = new Map(); // "a|b" → 함께 쓰는 칸 수
+  for (const set of cells.values()) {
+    if (set.size < 2) continue;
+    const ids = [...set];
+    for (let i = 0; i < ids.length; i++)
+      for (let j = i + 1; j < ids.length; j++) {
+        const key = ids[i] < ids[j] ? `${ids[i]}|${ids[j]}` : `${ids[j]}|${ids[i]}`;
+        shared.set(key, (shared.get(key) || 0) + 1);
+      }
+  }
+  const nb = new Map();
+  const links = [...shared].filter(([, c]) => c >= 3).map(([k]) => k.split("|"));
+  for (const [a, b] of SEA_LINKS) if (GEO.has(a) && GEO.has(b)) links.push([a, b]);
+  for (const [a, b] of links) {
+    if (!nb.has(a)) nb.set(a, new Set());
+    if (!nb.has(b)) nb.set(b, new Set());
+    nb.get(a).add(b);
+    nb.get(b).add(a);
+  }
+  return nb;
 }
 
 /** 여러 영토를 하나로 합친 바깥 경계선 SVG 경로. 나라 국경을 그릴 때 쓴다 */

@@ -30,6 +30,7 @@
       // 아래에서 위로: 바다 · 경위선 · 해안 물결 띠 · 육지 · 영토 · 나라 안쪽 띠 · 국경선 · 영토 이름 · 강조 · 수도 · 나라 이름
       this.defs = svgEl("defs");
       this.gTerr = svgEl("g", { class: "m-terr" });
+      this.gNear = svgEl("g", { class: "m-near" });
       this.gGlow = svgEl("g", { class: "m-glow" });
       this.gBorder = svgEl("g", { class: "m-border" });
       this.gTerrLabels = svgEl("g", { class: "m-tlabels" });
@@ -43,7 +44,7 @@
       if (data.land) {
         coast.append(svgEl("path", { class: "c3", d: data.land }), svgEl("path", { class: "c2", d: data.land }), svgEl("path", { class: "c1", d: data.land }));
       }
-      svg.append(this.defs, sea, grid, coast, this.gTerr, this.gGlow, this.gBorder, this.gTerrLabels, this.hover, this.gSel, this.gCaps, this.gLabels);
+      svg.append(this.defs, sea, grid, coast, this.gTerr, this.gNear, this.gGlow, this.gBorder, this.gTerrLabels, this.hover, this.gSel, this.gCaps, this.gLabels);
       this.borders = {};
 
       this.paths = new Map();
@@ -275,6 +276,11 @@
           this.capEls.push({ el, x, y });
         }
       }
+    }
+
+    /** 확장할 수 있는 빈 땅(내 나라와 맞닿은 곳)에 빗금 */
+    setNear(ids) {
+      this.gNear.replaceChildren(...(ids || []).filter((id) => this.byId.has(id)).map((id) => svgEl("path", { d: this.byId.get(id).d, class: "near" })));
     }
 
     setHover(id) {

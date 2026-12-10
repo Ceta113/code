@@ -24,7 +24,7 @@ const anthropic = MOCK_AI ? null : new Anthropic();
 const WORLD = buildWorld();
 const WORLD_JSON = JSON.stringify(WORLD);
 const WORLD_ETAG = '"' + crypto.createHash("sha1").update(WORLD_JSON).digest("hex").slice(0, 16) + '"';
-const TERR = new Map(WORLD.territories.map((t) => [t.id, { name: t.name, area: t.area }]));
+const TERR = new Map(WORLD.territories.map((t) => [t.id, { name: t.name, area: t.area, nb: t.nb || [] }]));
 const TERR_LIST_TEXT = WORLD.territories.map((t) => `${t.id} ${t.name}`).join(" | ");
 const terrName = (id) => TERR.get(id)?.name || id;
 console.log(`세계 지도: 영토 ${TERR.size}곳`);
@@ -56,7 +56,8 @@ const UNITS = { month: { label: "1개월", months: 1 }, quarter: { label: "1분�
 const STAT_KEYS = ["defense", "economy", "technology", "education", "diplomacy", "internal"];
 const STAT_KO = { defense: "국방", economy: "경제", technology: "기술", education: "교육", diplomacy: "외교", internal: "내치" };
 const NUM_KO = { population: "인구", treasury: "국고", military: "전력", influence: "영향력" };
-const RELATIONS = { war: "전쟁", alliance: "동맹", peace: "평화 조약", neutral: "중립" };
+const RELATIONS = { war: "전쟁", alliance: "동맹", nonaggression: "불가침 조약", trade: "교역 협정", peace: "평화 조약", neutral: "중립" };
+const TREATIES = { alliance: "동맹", nonaggression: "불가침 조약", trade: "교역 협정", peace: "평화 조약" };
 
 // 건국 성향 → 시작 능력치
 const FOCUS = {
@@ -68,7 +69,8 @@ const FOCUS = {
   internal: { label: "내정", stats: [45, 55, 45, 55, 40, 85], military: 50, treasury: 1100, influence: 10 },
 };
 
-const NATION_COLORS = ["#4f7cc9", "#c9644f", "#4fa37a", "#c9a24f", "#8a6fc9", "#c95f8f", "#4fa3b8", "#8c9a4a", "#b8784f", "#6f7fa3", "#a35f5f", "#5f8f6f"];
+// 앞의 8색은 색각 이상에서도 서로 구분되도록 검증한 팔레트. 9번째부터는 예비 색
+const NATION_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263", "#6f7fa3", "#a35f5f", "#5f8f6f", "#8c9a4a"];
 
 const AI_TEMPLATES = [
   { name: "북방 칸국", ruler: "테무르 칸", race: "인간", government: "부족 연맹", focus: "military", persona: "초원의 기마 민족. 확장 욕심이 크고 약한 이웃을 먼저 노린다. 말보다 행동이 빠르다." },
@@ -162,6 +164,7 @@ function getOrCreateRoom(password) {
       banned: new Set(),
       emptySince: null,
       ooc: [],
+      letters: [], // 나라끼리 주고받는 서신과 조약 제안 (보낸 나라와 받은 나라만 본다)
       fresh: true,
     };
     rooms.set(key, room);
@@ -395,8 +398,17 @@ function nationLine(room, n) {
     `- id=${n.id} 「${n.name}」 (${who})${n.alive ? "" : " [멸망]"} 통치자 ${n.ruler || "?"} / 종족 ${n.race || "?"} / 체제 ${n.government || "?"} / 수도 ${n.capital || "?"}`,
     `  ${stats} · 인구 ${n.population} · 국고 ${n.treasury} · 전력 ${n.military} · 영향력 ${n.influence}`,
     `  영토(${terr.length}): ${terr.map((t) => `${t} ${terrName(t)}`).join(", ") || "없음"}`,
+    `  맞닿은 땅: ${frontier(room, n.id).map((t) => `${t} ${terrName(t)}(${room.world.nations[room.world.owner[t]]?.name || "주인 없음"})`).join(", ") || "없음"}`,
     n.ai && n.persona ? `  성향: ${n.persona}` : "",
   ].filter(Boolean).join("\n");
+}
+
+/** 나라 영토와 맞닿았지만 내 것이 아닌 땅 */
+function frontier(room, nid) {
+  const mine = new Set(territoriesOf(room, nid));
+  const out = new Set();
+  for (const t of mine) for (const x of TERR.get(t)?.nb || []) if (!mine.has(x)) out.add(x);
+  return [...out].slice(0, 24);
 }
 
 function worldSnapshot(room) {
@@ -439,7 +451,9 @@ function buildNarratorSystem(room) {
     [
       "## 진행 규칙",
       "- 매 턴 사용자 메시지에 현재 세계 현황과 각 나라의 명령이 들어옵니다. 모든 나라의 명령을 빠짐없이 다루고, 그 결과와 세계의 반응을 하나의 연대기 장면으로 이어 쓰세요.",
-      "- 결과는 현실적으로 판정하세요. 능력치(국방·경제·기술·교육·외교·내치), 국고, 전력, 지리(인접한 땅인지, 바다를 건너야 하는지)를 따져 성공과 실패를 정합니다. 무리한 명령은 실패하거나 대가를 치르게 하세요.",
+      "- 결과는 현실적으로 판정하세요. 능력치(국방·경제·기술·교육·외교·내치), 국고, 전력, 지리를 따져 성공과 실패를 정합니다. 무리한 명령은 실패하거나 대가를 치르게 하세요.",
+      "- 영토는 각 나라의 '맞닿은 땅'(육지로 붙어 있거나 짧은 바닷길로 이어진 곳)으로만 넓힐 수 있습니다. 맞닿지 않은 먼 땅은 한 턴에 얻을 수 없고, 원정은 국고와 전력을 크게 쓰며 기술이 높아야 합니다.",
+      "- 외교 관계(동맹, 불가침 조약, 교역 협정, 평화 조약, 전쟁)를 존중하세요. 조약을 깨면 영향력과 외교가 떨어지고 주변국이 경계합니다. 교역 협정을 맺은 나라는 경제와 국고가 조금씩 늘어납니다.",
       "- 명령에 [주사위 …] 결과가 있으면 그 수치를 판정에 반영하세요. 최댓값에 가까울수록 크게 성공합니다.",
       "- 플레이어 나라의 통치자가 하지 않은 결정을 대신 내리지 마세요. 다른 나라, 백성, 귀족, 이민족, 자연재해, 우연한 사건으로 세계를 움직이세요.",
       "- 각 나라에 비중을 고르게 주고, 나라 이름은 「」로 감싸 쓰세요.",
@@ -468,8 +482,22 @@ function buildLeaderSystem(room, n) {
       "- 성향을 지키되 나라의 힘(능력치, 국고, 전력)에 맞게 현실적으로 판단하세요.",
       "- 영토를 노리거나 개척할 때는 영토 이름과 id를 괄호로 적으세요. 예: 몽골(MNG)로 진군한다.",
       "- 결과나 다른 나라의 반응은 쓰지 마세요. 명령만, 이름표나 설명 없이 본문만 씁니다.",
+      "- 받은 조약 제안이 있으면 명령 안에서 받아들일지 거절할지 분명히 밝히세요.",
+      "- 다른 나라에 서신을 보내고 싶으면 맨 끝에 한 줄을 더해 `서신 → 나라id: 내용` 형식으로 쓰세요(선택, 한 통만). 예: 서신 → n1a2b3c4d: 귀국과 교역을 논하고 싶소.",
     ].join("\n"),
   ].join("\n\n");
+}
+
+/** 이 나라가 받은, 아직 답하지 않은 서신과 제안 */
+function inboxText(room, nid) {
+  const items = room.letters.filter((l) => l.to === nid && !l.seenByAi);
+  if (!items.length) return "";
+  return (
+    "\n\n[받은 서신]\n" +
+    items
+      .map((l) => `- 「${room.world.nations[l.from]?.name || "?"}」(id=${l.from})${l.treaty ? ` [${TREATIES[l.treaty]} 제안]` : ""}: ${l.text || "(내용 없음)"}`)
+      .join("\n")
+  );
 }
 
 /** 지난 턴들을 대화 기록으로. 마지막 사용자 메시지는 부르는 쪽에서 붙인다 */
@@ -750,15 +778,20 @@ async function generate(room, kind) {
             ...historyMessages(room, 3),
             {
               role: "user",
-              content: `${worldSnapshot(room)}\n\n[이번 턴 다른 나라들이 이미 내린 명령]\n${formatOrders(inputs)}\n\n「${n.name}」의 이번 턴 명령을 써 주세요.`,
+              content: `${worldSnapshot(room)}${inboxText(room, n.id)}\n\n[이번 턴 다른 나라들이 이미 내린 명령]\n${formatOrders(inputs)}\n\n「${n.name}」의 이번 턴 명령을 써 주세요.`,
             },
           ],
           maxTokens: 4000,
           effort: "low",
-          mock: `(테스트) 「${n.name}」은 국경 수비대를 늘리고 상인들에게 세금을 감면한다.`,
-          onText: (d) => broadcast(room, { t: "comp_delta", id: n.id, text: d }),
+          mock: `(테스트) 「${n.name}」은 국경 수비대를 늘리고 상인들에게 세금을 감면한다.` + mockAiLetter(room, n),
+          onText: (d) => broadcast(room, { t: "comp_delta", id: n.id, text: d.replace(/서신\s*→[\s\S]*/, "") }),
         });
-        const text = result.refused ? "" : cleanOrder(result.text, n.ruler);
+        for (const l of room.letters) if (l.to === n.id) l.seenByAi = true;
+        const { order, letter } = splitAiLetter(result.refused ? "" : result.text);
+        const text = cleanOrder(order, n.ruler);
+        if (letter && room.world.nations[letter.to]?.alive && letter.to !== n.id) {
+          addLetter(room, { from: n.id, to: letter.to, text: letter.text, treaty: null });
+        }
         inputs.push({ name: n.ruler, nation: n.id, nationName: n.name, text, ai: true });
         broadcast(room, { t: "comp_end", id: n.id, name: n.name, nation: n.id, nationName: n.name, text });
       }
@@ -770,7 +803,7 @@ async function generate(room, kind) {
         system: buildNarratorSystem(room),
         messages: [
           ...historyMessages(room),
-          { role: "user", content: `${worldSnapshot(room)}\n\n[${date} · ${turnNo}턴 명령]\n${formatOrders(inputs)}` },
+          { role: "user", content: `${worldSnapshot(room)}${aiProposalsText(room)}\n\n[${date} · ${turnNo}턴 명령]\n${formatOrders(inputs)}` },
         ],
         maxTokens: 32000,
         effort,
@@ -813,8 +846,12 @@ async function generate(room, kind) {
   }
 
   const changes = applyWorldChanges(room, toolInput);
+  resolveAiProposals(room, changes);
   tickEconomy(room);
+  const isFirst = turnNo === 1 || !room.log.some((e) => e.type === "turn");
   room.log.push({
+    snap: snapshotOf(room.world),
+    ...(isFirst ? { snap0: snapshotOf(before) } : {}),
     type: "turn",
     n: turnNo,
     date,
@@ -831,6 +868,122 @@ async function generate(room, kind) {
   broadcast(room, { t: "gen_end", ok: true });
   pushLog(room);
   pushState(room);
+  pushLetters(room);
+}
+
+/** 연표용: 영토 주인과 나라별 [영토 수, 인구, 국고, 전력] */
+function snapshotOf(world) {
+  const count = {};
+  for (const nid of Object.values(world.owner)) count[nid] = (count[nid] || 0) + 1;
+  const stats = {};
+  for (const n of Object.values(world.nations)) stats[n.id] = [count[n.id] || 0, n.population, n.treasury, n.military];
+  return { owner: { ...world.owner }, stats };
+}
+
+// ---------------------------------------------------------------- 서신과 조약
+
+function addLetter(room, { from, to, text, treaty }) {
+  const letter = { id: shortId("l"), from, to, text: clip(text, 1000).trim(), treaty: TREATIES[treaty] ? treaty : null, status: TREATIES[treaty] ? "pending" : null, at: Date.now() };
+  room.letters.push(letter);
+  if (room.letters.length > 500) room.letters.shift();
+  const fromN = room.world.nations[from];
+  const toN = room.world.nations[to];
+  // 받는 쪽에 알림 (내용은 받는 사람만)
+  const target = memberOfNation(room, to);
+  if (target) send(target.ws, { t: "letter_in", from: fromN?.name, treaty: letter.treaty ? TREATIES[letter.treaty] : null });
+  if (letter.treaty) systemChat(room, `「${fromN?.name}」이(가) 「${toN?.name}」에 ${TREATIES[letter.treaty]}을(를) 제안했어요.`);
+  pushLetters(room);
+  return letter;
+}
+
+/** 각자 자기 나라가 주고받은 서신만 받는다 */
+function pushLetters(room, only) {
+  for (const m of only ? [only] : room.members.values()) {
+    if (!m.ws) continue;
+    const mine = m.nationId ? room.letters.filter((l) => l.from === m.nationId || l.to === m.nationId) : [];
+    send(m.ws, { t: "letters", letters: mine.map(({ seenByAi, ...l }) => l) });
+  }
+}
+
+function setRelation(room, a, b, status) {
+  const key = relKey(a, b);
+  if (status === "neutral") delete room.world.relations[key];
+  else room.world.relations[key] = status;
+}
+
+/** AI 국가 리더가 쓴 명령에서 마지막 '서신 →' 줄을 떼어 낸다 */
+function splitAiLetter(text) {
+  const m = /^\s*서신\s*→\s*(n[a-f0-9]{8})\s*[:：]\s*(.+)$/m.exec(text || "");
+  if (!m) return { order: text || "", letter: null };
+  return { order: (text.slice(0, m.index) + text.slice(m.index + m[0].length)).trim(), letter: { to: m[1], text: m[2].trim() } };
+}
+function mockAiLetter(room, n) {
+  const target = aliveNations(room).find((x) => !x.ai);
+  return target && turnCount(room) === 0 ? `\n서신 → ${target.id}: 우리 「${n.name}」은 귀국과 평화롭게 지내길 바라오.` : "";
+}
+
+/** 진행자에게: AI 국가가 받은, 아직 결론 나지 않은 조약 제안 */
+function aiProposalsText(room) {
+  const items = room.letters.filter((l) => l.treaty && l.status === "pending" && room.world.nations[l.to]?.ai);
+  if (!items.length) return "";
+  return (
+    "\n[AI 국가에 온 조약 제안] 그 AI 국가의 이번 턴 명령을 보고 받아들였으면 relation_changes에 반영하세요.\n" +
+    items.map((l) => `- 「${room.world.nations[l.from]?.name}」(id=${l.from}) → 「${room.world.nations[l.to]?.name}」(id=${l.to}): ${TREATIES[l.treaty]}`).join("\n")
+  );
+}
+function resolveAiProposals(room, changes) {
+  for (const l of room.letters) {
+    if (!l.treaty || l.status !== "pending" || !room.world.nations[l.to]?.ai) continue;
+    const now = room.world.relations[relKey(l.from, l.to)] || "neutral";
+    l.status = now === l.treaty ? "accepted" : "declined";
+    if (l.status === "declined") changes.push({ kind: "relation", status: "declined", text: `「${room.world.nations[l.to]?.name}」이(가) 「${room.world.nations[l.from]?.name}」의 ${TREATIES[l.treaty]} 제안을 거절했다` });
+  }
+}
+
+// ---------------------------------------------------------------- 재상 (나만 보는 AI 참모)
+
+async function advise(room, member, question) {
+  const n = member.nationId ? room.world.nations[member.nationId] : null;
+  if (!n) return send(member.ws, { t: "error", text: "나라를 세운 뒤에 재상에게 물을 수 있어요." });
+  if (member.advising) return send(member.ws, { t: "error", text: "재상이 앞 질문에 답하는 중이에요." });
+  member.advising = true;
+  const id = shortId("q");
+  send(member.ws, { t: "advice_start", id, question });
+  const gen = { aborted: false, current: null, model: MODELS[room.settings.model] ? room.settings.model : DEFAULT_SETTINGS.model, abort() {} };
+  const recent = room.log.filter((e) => e.type === "turn").slice(-3).map((t) => `[${t.date}] ${t.story.slice(0, 1200)}`).join("\n\n");
+  const past = (member.adviceLog || []).slice(-3).flatMap((q) => [{ role: "user", content: q.q }, { role: "assistant", content: q.a }]);
+  let text = "";
+  try {
+    const result = await runStream(gen, {
+      system: [
+        `당신은 국가 운영 시뮬레이션 '파티챗'에서 「${n.name}」의 재상입니다. 통치자 ${n.ruler}에게만 은밀히 조언합니다. 다른 나라는 이 대화를 보지 못합니다.`,
+        settingBlock(room),
+        `## 지금 세계\n${worldSnapshot(room)}`,
+        recent ? `## 최근 연대기\n${recent}` : "",
+        [
+          "## 답하는 법",
+          "- 나라의 능력치, 국고, 전력, 맞닿은 땅, 외교 관계를 근거로 구체적으로 조언하세요. 숫자를 들어 설명하면 좋습니다.",
+          "- 위험과 기회를 솔직하게 말하고, 선택지가 여럿이면 장단점을 짧게 비교하세요.",
+          "- 400자 안팎, 존댓말(사극풍 존대도 좋음)로 답하세요. 목록은 짧게.",
+          "- 마지막 줄에 바로 낼 수 있는 명령 한 문장을 `추천 명령: ...` 형식으로 쓰세요. 영토를 언급하면 이름과 id를 괄호로(예: 몽골(MNG)).",
+        ].join("\n"),
+      ].filter(Boolean).join("\n\n"),
+      messages: [...past, { role: "user", content: question }],
+      maxTokens: 6000,
+      effort: "low",
+      mock: `(테스트) 전하, 지금 국고는 ${fmt(n.treasury)}이고 전력은 ${fmt(n.military)}입니다. 맞닿은 땅 가운데 주인 없는 곳부터 개척하시는 것이 안전하옵니다.\n추천 명령: 국경의 빈 땅에 정착민을 보내 개척한다.`,
+      onText: (d) => send(member.ws, { t: "advice_delta", id, text: d }),
+    });
+    text = result.refused ? "그 일에 대해서는 말씀드리기 어렵사옵니다." : result.text.trim();
+    (member.adviceLog ||= []).push({ q: question, a: text });
+    if (member.adviceLog.length > 6) member.adviceLog.shift();
+    send(member.ws, { t: "advice_end", id, text });
+  } catch (err) {
+    console.error("[재상 실패]", err);
+    send(member.ws, { t: "advice_end", id, text, error: describeError(err) });
+  } finally {
+    member.advising = false;
+  }
 }
 
 function describeError(err) {
@@ -980,6 +1133,17 @@ function sanitizeImportedWorld(world) {
   return out;
 }
 
+function sanitizeSnap(snap) {
+  if (!snap || typeof snap !== "object" || typeof snap.owner !== "object") return null;
+  const owner = {};
+  for (const [t, nid] of Object.entries(snap.owner)) if (TERR.has(t) && typeof nid === "string" && /^n[a-f0-9]{8}$/.test(nid)) owner[t] = nid;
+  const stats = {};
+  for (const [nid, v] of Object.entries(snap.stats || {}).slice(0, 30)) {
+    if (/^n[a-f0-9]{8}$/.test(nid) && Array.isArray(v)) stats[nid] = v.slice(0, 4).map((x) => Math.round(Number(x) || 0));
+  }
+  return { owner, stats };
+}
+
 function sanitizeImportedLog(log) {
   if (!Array.isArray(log)) return null;
   const out = [];
@@ -997,7 +1161,12 @@ function sanitizeImportedLog(log) {
           })
         : [];
       const changes = Array.isArray(e.changes) ? e.changes.slice(0, 40).map((c) => ({ kind: oneLine(c?.kind, 12), text: oneLine(c?.text, 200), reason: oneLine(c?.reason, 100), nation: oneLine(c?.nation, 12), status: oneLine(c?.status, 12), territory: oneLine(c?.territory, 12) })) : [];
-      out.push({ type: "turn", n, date: oneLine(e.date, 30), inputs, story: clip(e.story, 60000), changes, model: oneLine(e.model, 40), at: Number(e.at) || 0, before: null });
+      const entry = { type: "turn", n, date: oneLine(e.date, 30), inputs, story: clip(e.story, 60000), changes, model: oneLine(e.model, 40), at: Number(e.at) || 0, before: null };
+      const snap = sanitizeSnap(e.snap);
+      if (snap) entry.snap = snap;
+      const snap0 = sanitizeSnap(e.snap0);
+      if (snap0) entry.snap0 = snap0;
+      out.push(entry);
     }
   }
   return out;
@@ -1041,6 +1210,7 @@ function handleMessage(conn, msg) {
       member.draft = null;
       notice(room, `${member.name}님이 ${terrName(tid)}에 「${n.name}」을(를) 세웠어요.`);
       pushState(room);
+      pushLetters(room, member);
       return;
     }
     case "nation_edit": {
@@ -1169,7 +1339,9 @@ function handleMessage(conn, msg) {
     case "reset": {
       if (!hostOnly() || room.generating) return;
       room.log = [];
+      room.letters = [];
       resetWorld(room);
+      pushLetters(room);
       for (const m of room.members.values()) m.draft = null;
       syncOpening(room);
       notice(room, "방장이 처음부터 다시 시작했어요. 나라들은 건국 당시로 돌아갔어요.");
@@ -1209,6 +1381,38 @@ function handleMessage(conn, msg) {
       pushState(room);
       return;
     }
+    case "letter": {
+      if (!myNation?.alive) return send(member.ws, { t: "error", text: "먼저 나라를 세워 주세요." });
+      const to = room.world.nations[msg.to];
+      if (!to || !to.alive || to.id === myNation.id) return;
+      const text = clip(msg.text, 1000).trim();
+      if (!text && !TREATIES[msg.treaty]) return;
+      if (TREATIES[msg.treaty] && (room.world.relations[relKey(myNation.id, to.id)] || "neutral") === msg.treaty) {
+        return send(member.ws, { t: "error", text: `이미 「${to.name}」과(와) ${TREATIES[msg.treaty]} 관계예요.` });
+      }
+      addLetter(room, { from: myNation.id, to: to.id, text, treaty: msg.treaty });
+      return;
+    }
+    case "letter_reply": {
+      const l = room.letters.find((x) => x.id === msg.id);
+      if (!l || l.to !== member.nationId || l.status !== "pending") return;
+      const a = room.world.nations[l.from];
+      const b = room.world.nations[l.to];
+      if (!a?.alive || !b?.alive) return;
+      l.status = msg.accept ? "accepted" : "declined";
+      if (msg.accept) {
+        setRelation(room, l.from, l.to, l.treaty);
+        notice(room, `「${a.name}」과(와) 「${b.name}」이(가) ${TREATIES[l.treaty]}을(를) 맺었어요.`);
+      } else systemChat(room, `「${b.name}」이(가) 「${a.name}」의 ${TREATIES[l.treaty]} 제안을 거절했어요.`);
+      pushState(room);
+      pushLetters(room);
+      return;
+    }
+    case "advise": {
+      const q = clip(msg.question, 500).trim();
+      if (q) advise(room, member, q);
+      return;
+    }
     case "export": {
       const data = { app: "party-chat", version: 3, exportedAt: new Date().toISOString(), settings: room.settings, world: room.world, log: room.log.map(({ before, ...e }) => e) };
       send(member.ws, { t: "export_data", purpose: msg.purpose === "download" ? "download" : "backup", data });
@@ -1222,6 +1426,7 @@ function handleMessage(conn, msg) {
       member.nationId = target.id;
       notice(room, `${member.name}님이 「${target.name}」을(를) 맡았어요.`);
       pushState(room);
+      pushLetters(room, member);
       return;
     }
     case "kick": {
@@ -1304,6 +1509,7 @@ function handleJoin(conn, ws, msg) {
   if (room.generating) send(ws, { t: "gen_start", kind: room.generating.kind, inputs: room.generating.inputs, resumed: true });
   pushState(room);
   send(ws, { t: "borders", borders: nationBorders(room) });
+  pushLetters(room, member);
 }
 
 function handleClose(conn, ws) {

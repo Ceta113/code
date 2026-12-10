@@ -30,6 +30,12 @@
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/></symbol>
     <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" fill="none"/><path d="M0 0V7" style="stroke:var(--accent)" stroke-width="1.6"/></pattern>
   </svg>
 
   <!-- 입장 -->
@@ -106,8 +112,17 @@
             <button class="btn sm" id="zoom-out" title="축소"><svg class="icon"><use href="#i-minus"/></svg></button>
             <button class="btn sm" id="zoom-fit" title="세계 전체"><svg class="icon"><use href="#i-globe"/></svg></button>
             <button class="btn sm" id="zoom-mine" title="내 나라로"><svg class="icon"><use href="#i-flag"/></svg></button>
+            <button class="btn sm" id="history-btn" title="연표: 지도 되감기 (/연표)"><svg class="icon"><use href="#i-clock"/></svg></button>
           </div>
           <div class="map-legend" id="map-legend"></div>
+          <div class="history-bar" id="history-bar" hidden>
+            <button class="btn sm quiet" id="hist-prev" title="이전 턴"><svg class="icon"><use href="#i-prev"/></svg></button>
+            <button class="btn sm" id="hist-play" title="재생"><svg class="icon"><use id="hist-play-icon" href="#i-play"/></svg></button>
+            <button class="btn sm quiet" id="hist-next" title="다음 턴"><svg class="icon"><use href="#i-next"/></svg></button>
+            <input type="range" id="hist-range" min="0" max="0" value="0" aria-label="연표 위치" />
+            <span class="hist-label" id="hist-label"></span>
+            <button class="btn sm quiet" id="hist-close">지금으로</button>
+          </div>
           <svg class="compass" viewBox="0 0 34 46" aria-hidden="true">
             <text class="n" x="17" y="9">N</text>
             <circle cx="17" cy="29" r="12"/>
@@ -162,7 +177,8 @@
 
       <aside class="side" aria-label="나라와 설정">
         <nav class="tabs">
-          <button data-tab="nation" class="on">우리나라</button>
+          <button data-tab="nation" class="on">나라</button>
+          <button data-tab="diplo">외교<i class="dot" id="diplo-dot" hidden></i></button>
           <button data-tab="world">세계</button>
           <button data-tab="chat">잡담<i class="dot" id="chat-dot" hidden></i></button>
           <button data-tab="settings">설정</button>
@@ -171,6 +187,8 @@
         </nav>
 
         <section data-pane="nation" class="pane on" id="pane-nation"></section>
+
+        <section data-pane="diplo" class="pane diplo-pane" id="pane-diplo"></section>
 
         <section data-pane="world" class="pane" id="pane-world"></section>
 
